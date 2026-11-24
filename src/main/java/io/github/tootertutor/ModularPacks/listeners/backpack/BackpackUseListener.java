@@ -326,6 +326,10 @@ public final class BackpackUseListener implements Listener {
             }
         }
 
+        // Shared takeovers can flush another viewer's changes during lock acquisition.
+        boolean reuseLoadedData = data != null && !data.isShared() && data.shareHostId() == null
+                && plugin.sessions().lockedTo(backpackId) == null
+                && player.getOpenInventory().getType() == InventoryType.CRAFTING;
         // Attempt lock with takeover for shared backpacks (always force if joined)
         boolean locked;
         if (data != null && data.isShared()) {
@@ -348,7 +352,10 @@ public final class BackpackUseListener implements Listener {
             return;
         }
 
-        if (renderer.openMenu(player, backpackId, typeId) == null) {
+        var type = plugin.cfg().findType(typeId);
+        if (reuseLoadedData && type != null) {
+            renderer.openMenu(player, data, type, 0);
+        } else if (renderer.openMenu(player, backpackId, typeId) == null) {
             // If the GUI can't open (missing type config), don't leave a stale lock behind.
             plugin.sessions().onRelatedInventoryClose(player, backpackId);
             return;

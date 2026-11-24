@@ -182,6 +182,34 @@ public final class BackpackMenuRenderer {
 
     }
 
+    /** Updates one logical slot if it is on the current page. */
+    public void renderStorageSlot(BackpackMenuHolder holder, BackpackStorage storage, int logicalSlot) {
+        Inventory inventory = holder.getInventory();
+        int pageStart = BackpackPageMapping.logicalIndex(holder.paginated(), holder.page(), 0, holder.logicalSlots());
+        int visibleSlot = logicalSlot - pageStart;
+        if (pageStart < 0 || visibleSlot < 0 || visibleSlot >= SlotLayout.bottomRowStart(inventory.getSize())) {
+            return;
+        }
+        StoredStack stack = storage.get(logicalSlot);
+        inventory.setItem(visibleSlot,
+                stack == null ? null : renderStorageStack(holder.viewer(), holder.data(), stack));
+    }
+
+    /** Updates visible storage slots changed by a multi-slot interaction. */
+    public void renderChangedStorageSlots(BackpackMenuHolder holder, BackpackStorage before, BackpackStorage after) {
+        int visibleSlots = SlotLayout.bottomRowStart(holder.getInventory().getSize());
+        for (int slot = 0; slot < visibleSlots; slot++) {
+            int logicalSlot = BackpackPageMapping.logicalIndex(holder.paginated(), holder.page(), slot,
+                    holder.logicalSlots());
+            if (logicalSlot < 0) {
+                break;
+            }
+            if (before.get(logicalSlot) != after.get(logicalSlot)) {
+                renderStorageSlot(holder, after, logicalSlot);
+            }
+        }
+    }
+
     /**
      * Compatibility hook retained for callers that flush before page/module
      * changes.

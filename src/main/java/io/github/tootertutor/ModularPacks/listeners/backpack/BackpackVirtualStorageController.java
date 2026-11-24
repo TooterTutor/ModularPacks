@@ -86,6 +86,7 @@ final class BackpackVirtualStorageController {
         }
 
         BackpackStorage storage = plugin.backpackStorage().load(holder.data(), holder.logicalSlots());
+        BackpackStorage before = storage.copy();
         long extracted = plugin.backpackStorage().extractMatching(storage, cursor, room);
         if (extracted <= 0) {
             return;
@@ -94,7 +95,9 @@ final class BackpackVirtualStorageController {
         ItemStack updated = cursor.clone();
         updated.setAmount(Math.addExact(updated.getAmount(), Math.toIntExact(extracted)));
         player.setItemOnCursor(updated);
-        saveAndRender(player, holder, storage);
+        plugin.backpackStorage().save(holder.data(), storage);
+        renderer.renderChangedStorageSlots(holder, before, storage);
+        saveManager.markInteraction(player, holder);
     }
 
     void handleDrag(
@@ -169,6 +172,7 @@ final class BackpackVirtualStorageController {
                     openHolder.data(),
                     openHolder.logicalSlots());
 
+            BackpackStorage before = storage.copy();
             long originalAmount = originalCursor.getAmount();
             long remaining = originalAmount;
 
@@ -233,7 +237,7 @@ final class BackpackVirtualStorageController {
             plugin.backpackStorage().save(openHolder.data(), storage);
             player.setItemOnCursor(remainder);
 
-            renderer.render(openHolder);
+            renderer.renderChangedStorageSlots(openHolder, before, storage);
             saveManager.markInteraction(player, openHolder);
 
             player.updateInventory();
@@ -251,7 +255,7 @@ final class BackpackVirtualStorageController {
             ItemStack extracted = plugin.backpackStorage().extractFromSlot(
                     storage, slot, stored.prototype().getMaxStackSize());
             player.setItemOnCursor(extracted);
-            saveAndRender(player, holder, storage);
+            saveAndRender(player, holder, storage, slot);
             return;
         }
 
@@ -273,7 +277,7 @@ final class BackpackVirtualStorageController {
             long halfRoundedUp = stored.count() / 2 + stored.count() % 2;
             int requested = Math.toIntExact(Math.min(halfRoundedUp, stored.prototype().getMaxStackSize()));
             player.setItemOnCursor(plugin.backpackStorage().extractFromSlot(storage, slot, requested));
-            saveAndRender(player, holder, storage);
+            saveAndRender(player, holder, storage, slot);
             return;
         }
 
@@ -295,7 +299,7 @@ final class BackpackVirtualStorageController {
         player.setItemOnCursor(remaining == 0
                 ? null
                 : plugin.backpackStorage().materialize(cursor, Math.toIntExact(remaining)));
-        saveAndRender(player, holder, storage);
+        saveAndRender(player, holder, storage, slot);
     }
 
     private void swapCursor(Player player, BackpackMenuHolder holder, BackpackStorage storage, int slot,
@@ -310,7 +314,7 @@ final class BackpackVirtualStorageController {
         ItemStack extracted = plugin.backpackStorage().materialize(stored, Math.toIntExact(stored.count()));
         storage.set(slot, new StoredStack(cursor, cursor.getAmount()));
         player.setItemOnCursor(extracted);
-        saveAndRender(player, holder, storage);
+        saveAndRender(player, holder, storage, slot);
     }
 
     private void shiftToPlayer(Player player, BackpackMenuHolder holder, BackpackStorage storage, int slot) {
@@ -344,7 +348,7 @@ final class BackpackVirtualStorageController {
         } else {
             storage.set(slot, stored.withCount(remaining));
         }
-        saveAndRender(player, holder, storage);
+        saveAndRender(player, holder, storage, slot);
     }
 
     private void dropFromSlot(Player player, BackpackMenuHolder holder, BackpackStorage storage, int slot,
@@ -359,7 +363,7 @@ final class BackpackVirtualStorageController {
             return;
         }
         player.getWorld().dropItemNaturally(player.getLocation(), dropped);
-        saveAndRender(player, holder, storage);
+        saveAndRender(player, holder, storage, slot);
     }
 
     private void swapWithEquipmentSlot(InventoryClickEvent event, Player player, BackpackMenuHolder holder,
@@ -402,7 +406,7 @@ final class BackpackVirtualStorageController {
         } else {
             player.getInventory().setItem(hotbarSlot, targetItem);
         }
-        saveAndRender(player, holder, storage);
+        saveAndRender(player, holder, storage, slot);
     }
 
     private boolean isBackpack(ItemStack item) {
@@ -413,9 +417,9 @@ final class BackpackVirtualStorageController {
                 .has(plugin.keys().BACKPACK_ID, PersistentDataType.STRING);
     }
 
-    private void saveAndRender(Player player, BackpackMenuHolder holder, BackpackStorage storage) {
+    private void saveAndRender(Player player, BackpackMenuHolder holder, BackpackStorage storage, int slot) {
         plugin.backpackStorage().save(holder.data(), storage);
-        renderer.render(holder);
+        renderer.renderStorageSlot(holder, storage, slot);
         saveManager.markInteraction(player, holder);
     }
 }
