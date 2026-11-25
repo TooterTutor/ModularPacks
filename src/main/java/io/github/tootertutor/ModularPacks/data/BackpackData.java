@@ -4,6 +4,8 @@ import java.util.HashMap;
 import java.util.Map;
 import java.util.UUID;
 
+import io.github.tootertutor.ModularPacks.storage.BackpackStorage;
+
 /**
  * Backpack persistent state (per backpack UUID).
  * - contents: full logical storage (rows*9), NOT just current page
@@ -16,8 +18,14 @@ public final class BackpackData {
     private final UUID backpackId;
     private String backpackType;
 
-    // Versioned BackpackStorage bytes. Legacy ItemStackCodec bytes are migrated lazily.
+    // Versioned BackpackStorage bytes. Legacy ItemStackCodec bytes are migrated
+    // lazily.
     private byte[] contentsBytes;
+
+    // Only menu storage opts into a decoded cache. Never hand the owned slots
+    // directly to an interaction: failed or abandoned edits must not change them.
+    private BackpackStorage decodedContents;
+    private boolean needsStorageEncoding;
 
     private final Map<Integer, UUID> installedModules = new HashMap<>();
     private final Map<UUID, byte[]> installedSnapshots = new HashMap<>();
@@ -57,6 +65,33 @@ public final class BackpackData {
 
     public void contentsBytes(byte[] bytes) {
         this.contentsBytes = bytes;
+        this.decodedContents = null;
+        this.needsStorageEncoding = false;
+    }
+
+    public BackpackStorage decodedContentsCopy() {
+        return decodedContents == null ? null : decodedContents.copy();
+    }
+
+    public void cacheDecodedContents(BackpackStorage contents) {
+        if (decodedContents == null) {
+            decodedContents = contents.copy();
+        }
+    }
+
+    public void stageDecodedContents(BackpackStorage contents) {
+        decodedContents = contents.copy();
+        needsStorageEncoding = true;
+    }
+
+    public boolean needsStorageEncoding() {
+        return needsStorageEncoding;
+    }
+
+    /** Caches a completed encoding without invalidating the live decoded slots. */
+    public void cacheEncodedContents(byte[] encoded) {
+        contentsBytes = encoded;
+        needsStorageEncoding = false;
     }
 
     public Map<Integer, UUID> installedModules() {

@@ -29,7 +29,7 @@ public final class BackpackInventoryService {
             return stack;
 
         BackpackStorageService storageService = plugin.backpackStorage();
-        BackpackStorage storage = storageService.load(holder.data(), holder.logicalSlots());
+        BackpackStorage storage = storageService.loadForMenu(holder.data(), holder.logicalSlots());
         long remaining = stack.getAmount();
 
         // Prefer inserting into the CURRENT page range first (prevents client-side
@@ -39,7 +39,7 @@ public final class BackpackInventoryService {
             int pageEnd = Math.min(pageStart + 45, storage.size());
             remaining -= storageService.insert(holder.data(), storage, pageStart, pageEnd, stack, remaining);
             if (remaining == 0) {
-                storageService.save(holder.data(), storage);
+                storageService.stageMenuEdit(holder.data(), storage);
                 return null;
             }
         }
@@ -47,7 +47,7 @@ public final class BackpackInventoryService {
         // Fallback: insert anywhere (vanilla-ish behavior if current page is full)
         remaining -= storageService.insert(holder.data(), storage, stack, remaining);
 
-        storageService.save(holder.data(), storage);
+        storageService.stageMenuEdit(holder.data(), storage);
         return remaining == 0 ? null : storageService.materialize(stack, Math.toIntExact(remaining));
     }
 
@@ -56,10 +56,10 @@ public final class BackpackInventoryService {
         renderer.saveVisibleStorageToData(holder);
 
         BackpackStorageService storageService = plugin.backpackStorage();
-        BackpackStorage logical = storageService.load(holder.data(), holder.logicalSlots());
+        BackpackStorage logical = storageService.loadForMenu(holder.data(), holder.logicalSlots());
         BackpackStorage sorted = storageService.compactAndSort(
                 holder.data(), logical, BackpackSortMode.storedComparator(plugin, holder.sortMode()));
 
-        storageService.save(holder.data(), sorted);
+        storageService.stageMenuEdit(holder.data(), sorted);
     }
 }

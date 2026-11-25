@@ -507,7 +507,7 @@ public final class SQLiteBackpackRepository {
             try (PreparedStatement ps = getConnection().prepareStatement(
                     "UPDATE backpacks SET backpack_type = ?, contents = ?, sort_locked = ?, updated_at = ? WHERE backpack_id = ?")) {
                 ps.setString(1, data.backpackType());
-                ps.setBytes(2, data.contentsBytes());
+                ps.setBytes(2, plugin.backpackStorage().encodedContents(data));
                 ps.setBoolean(3, data.sortLocked());
                 ps.setLong(4, System.currentTimeMillis());
                 ps.setString(5, hostId.toString());
@@ -536,7 +536,7 @@ public final class SQLiteBackpackRepository {
             try (PreparedStatement ps = getConnection().prepareStatement(
                     "UPDATE backpacks SET backpack_type = ?, contents = ?, sort_locked = ?, updated_at = ?, is_shared = ?, share_password = ?, share_host_id = ?, backpack_name = ? WHERE backpack_id = ?")) {
                 ps.setString(1, data.backpackType());
-                ps.setBytes(2, data.contentsBytes());
+                ps.setBytes(2, plugin.backpackStorage().encodedContents(data));
                 ps.setBoolean(3, data.sortLocked());
                 ps.setLong(4, System.currentTimeMillis());
                 ps.setBoolean(5, data.isShared());
@@ -579,7 +579,7 @@ public final class SQLiteBackpackRepository {
     public void saveContents(BackpackData data) {
         try (PreparedStatement ps = getConnection().prepareStatement(
                 "UPDATE backpacks SET contents = ?, updated_at = ? WHERE backpack_id = ?")) {
-            ps.setBytes(1, data.contentsBytes());
+            ps.setBytes(1, plugin.backpackStorage().encodedContents(data));
             ps.setLong(2, System.currentTimeMillis());
             ps.setString(3, data.backpackId().toString());
             if (ps.executeUpdate() != 1) {
@@ -599,7 +599,7 @@ public final class SQLiteBackpackRepository {
         // separately)
         try (PreparedStatement ps = getConnection().prepareStatement(
                 "UPDATE backpacks SET contents = ?, updated_at = ? WHERE backpack_id = ?")) {
-            ps.setBytes(1, data.contentsBytes());
+            ps.setBytes(1, plugin.backpackStorage().encodedContents(data));
             ps.setLong(2, System.currentTimeMillis());
             ps.setString(3, joinerId.toString());
             ps.executeUpdate();

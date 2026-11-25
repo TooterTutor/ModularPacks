@@ -2,7 +2,6 @@ package io.github.tootertutor.ModularPacks.listeners.backpack;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.UUID;
 
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
@@ -49,7 +48,7 @@ final class BackpackVirtualStorageController {
             return;
         }
 
-        BackpackStorage storage = plugin.backpackStorage().load(holder.data(), holder.logicalSlots());
+        BackpackStorage storage = plugin.backpackStorage().loadForMenu(holder.data(), holder.logicalSlots());
         ClickType click = event.getClick();
 
         if (event.getAction() == InventoryAction.MOVE_TO_OTHER_INVENTORY || click.isShiftClick()) {
@@ -85,7 +84,7 @@ final class BackpackVirtualStorageController {
             return;
         }
 
-        BackpackStorage storage = plugin.backpackStorage().load(holder.data(), holder.logicalSlots());
+        BackpackStorage storage = plugin.backpackStorage().loadForMenu(holder.data(), holder.logicalSlots());
         BackpackStorage before = storage.copy();
         long extracted = plugin.backpackStorage().extractMatching(storage, cursor, room);
         if (extracted <= 0) {
@@ -95,7 +94,7 @@ final class BackpackVirtualStorageController {
         ItemStack updated = cursor.clone();
         updated.setAmount(Math.addExact(updated.getAmount(), Math.toIntExact(extracted)));
         player.setItemOnCursor(updated);
-        plugin.backpackStorage().save(holder.data(), storage);
+        plugin.backpackStorage().stageMenuEdit(holder.data(), storage);
         renderer.renderChangedStorageSlots(holder, before, storage);
         saveManager.markInteraction(player, holder);
     }
@@ -136,7 +135,6 @@ final class BackpackVirtualStorageController {
         List<Integer> targets = List.copyOf(visibleTargets);
         DragType dragType = event.getType();
 
-        UUID backpackId = holder.backpackId();
         int page = holder.page();
 
         Bukkit.getScheduler().runTask(plugin, () -> {
@@ -151,8 +149,7 @@ final class BackpackVirtualStorageController {
                 return;
             }
 
-            if (!openHolder.backpackId().equals(backpackId)
-                    || openHolder.page() != page) {
+            if (openHolder != holder || openHolder.page() != page) {
                 player.updateInventory();
                 return;
             }
@@ -168,7 +165,7 @@ final class BackpackVirtualStorageController {
                 return;
             }
 
-            BackpackStorage storage = plugin.backpackStorage().load(
+            BackpackStorage storage = plugin.backpackStorage().loadForMenu(
                     openHolder.data(),
                     openHolder.logicalSlots());
 
@@ -234,7 +231,7 @@ final class BackpackVirtualStorageController {
                             originalCursor,
                             Math.toIntExact(remaining));
 
-            plugin.backpackStorage().save(openHolder.data(), storage);
+            plugin.backpackStorage().stageMenuEdit(openHolder.data(), storage);
             player.setItemOnCursor(remainder);
 
             renderer.renderChangedStorageSlots(openHolder, before, storage);
@@ -418,7 +415,7 @@ final class BackpackVirtualStorageController {
     }
 
     private void saveAndRender(Player player, BackpackMenuHolder holder, BackpackStorage storage, int slot) {
-        plugin.backpackStorage().save(holder.data(), storage);
+        plugin.backpackStorage().stageMenuEdit(holder.data(), storage);
         renderer.renderStorageSlot(holder, storage, slot);
         saveManager.markInteraction(player, holder);
     }

@@ -148,7 +148,7 @@ public final class BackpackMenuRenderer {
 
         int logicalSize = holder.logicalSlots();
         BackpackStorageService storageService = plugin.backpackStorage();
-        BackpackStorage storage = storageService.load(holder.data(), logicalSize);
+        BackpackStorage storage = storageService.loadForMenu(holder.data(), logicalSize);
 
         for (int visibleSlot = 0; visibleSlot < storageSize; visibleSlot++) {
             int logicalIndex = BackpackPageMapping.logicalIndex(

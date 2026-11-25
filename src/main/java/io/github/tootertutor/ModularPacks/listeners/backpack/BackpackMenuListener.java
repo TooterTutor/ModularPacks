@@ -719,7 +719,7 @@ public final class BackpackMenuListener implements Listener {
         int movedBackpacks = 0;
         int movedBlocked = 0;
 
-        BackpackStorage storage = plugin.backpackStorage().load(holder.data(), holder.logicalSlots());
+        BackpackStorage storage = plugin.backpackStorage().loadForMenu(holder.data(), holder.logicalSlots());
 
         for (int i = 0; i < storage.size(); i++) {
             StoredStack stored = storage.get(i);
@@ -742,7 +742,7 @@ public final class BackpackMenuListener implements Listener {
         }
 
         if (movedBackpacks > 0 || movedBlocked > 0) {
-            plugin.backpackStorage().save(holder.data(), storage);
+            plugin.backpackStorage().stageMenuEdit(holder.data(), storage);
             Bukkit.getScheduler().runTask(plugin, player::updateInventory);
         }
 

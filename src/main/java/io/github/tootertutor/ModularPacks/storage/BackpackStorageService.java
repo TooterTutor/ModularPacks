@@ -45,6 +45,11 @@ public final class BackpackStorageService {
             throw new IllegalArgumentException("data cannot be null");
         }
 
+        BackpackStorage decoded = data.decodedContentsCopy();
+        return decoded != null ? decoded : decodeContents(data);
+    }
+
+    private BackpackStorage decodeContents(BackpackData data) {
         byte[] bytes = data.contentsBytes();
         if (bytes == null || bytes.length == 0) {
             return new BackpackStorage(0);
@@ -58,6 +63,10 @@ public final class BackpackStorageService {
     }
 
     public long totalCount(BackpackData data) {
+        BackpackStorage decoded = data.decodedContentsCopy();
+        if (decoded != null) {
+            return decoded.totalCount();
+        }
         byte[] bytes = data.contentsBytes();
         return codec.isEncodedStorage(bytes) ? codec.totalCount(bytes) : load(data).totalCount();
     }
@@ -70,6 +79,36 @@ public final class BackpackStorageService {
     }
 
     /**
+     * Reads detached logical slots without decoding the payload on every menu
+     * action.
+     */
+    public BackpackStorage loadForMenu(BackpackData data, int expectedSize) {
+        if (expectedSize < 0) {
+            throw new IllegalArgumentException("expectedSize must be non-negative");
+        }
+
+        BackpackStorage decoded = data.decodedContentsCopy();
+        if (decoded == null) {
+            decoded = decodeContents(data);
+            data.cacheDecodedContents(decoded);
+        }
+        return decoded.size() == expectedSize ? decoded : decoded.resized(expectedSize);
+    }
+
+    /** Publishes a completed server-thread menu edit without serializing it yet. */
+    public void stageMenuEdit(BackpackData data, BackpackStorage storage) {
+        data.stageDecodedContents(storage);
+    }
+
+    /** Materializes pending menu edits at a persistence or export boundary. */
+    public byte[] encodedContents(BackpackData data) {
+        if (data.needsStorageEncoding()) {
+            data.cacheEncodedContents(codec.encode(data.decodedContentsCopy()));
+        }
+        return data.contentsBytes();
+    }
+
+    /**
      * Copies the opaque encoded payload for session/repository synchronization.
      * Callers must not interpret the bytes as an item array.
      */
@@ -77,7 +116,7 @@ public final class BackpackStorageService {
         if (source == null || target == null) {
             throw new IllegalArgumentException("source and target cannot be null");
         }
-        byte[] bytes = source.contentsBytes();
+        byte[] bytes = encodedContents(source);
         if (bytes != null) {
             target.contentsBytes(bytes.clone());
         }
