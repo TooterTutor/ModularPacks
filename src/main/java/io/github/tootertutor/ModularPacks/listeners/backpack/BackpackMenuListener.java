@@ -97,6 +97,11 @@ public final class BackpackMenuListener implements Listener {
         this.settingsMenu = new BackpackSettingsMenu(plugin, sharingHost, sharingJoiner);
     }
 
+    /** Flushes edits that are still being debounced before SQLite closes. */
+    public void flushPendingSavesOnDisable() {
+        saveManager.flushOnDisable();
+    }
+
     @EventHandler
     public void onClick(InventoryClickEvent e) {
         if (!(e.getWhoClicked() instanceof Player player))

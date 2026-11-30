@@ -59,6 +59,7 @@ public final class ModularPacksPlugin extends JavaPlugin {
     private ConfigManager configManager;
     private LangManager langManager;
     private SQLiteBackpackRepository repository;
+    private BackpackMenuListener backpackMenuListener;
     private Keys keys;
     private ModuleEngineService engines;
     private ClickDebugListener clickDebug;
@@ -131,8 +132,8 @@ public final class ModularPacksPlugin extends JavaPlugin {
         Bukkit.getPluginManager().registerEvents(this.quiverService.selectionMenu(), this);
 
         Bukkit.getPluginManager().registerEvents(new BackpackUseListener(this), this);
-        Bukkit.getPluginManager().registerEvents(new BackpackMenuListener(this, backpackMenuRenderer, screenRouter),
-                this);
+        this.backpackMenuListener = new BackpackMenuListener(this, backpackMenuRenderer, screenRouter);
+        Bukkit.getPluginManager().registerEvents(this.backpackMenuListener, this);
         Bukkit.getPluginManager().registerEvents(new AdminBackpackListMenuListener(this), this);
         Bukkit.getPluginManager().registerEvents(new ModuleRecipeListener(this), this);
         Bukkit.getPluginManager().registerEvents(new ModuleFilterScreenListener(this), this);
@@ -184,33 +185,40 @@ public final class ModularPacksPlugin extends JavaPlugin {
 
     @Override
     public void onDisable() {
-        if (resourcePackService != null)
-            resourcePackService.stop();
+        try {
+            if (resourcePackService != null)
+                resourcePackService.stop();
 
-        if (quiverService != null)
-            quiverService.shutdown();
+            if (quiverService != null)
+                quiverService.shutdown();
 
-        if (clickDebug != null)
-            clickDebug.stop();
+            if (clickDebug != null)
+                clickDebug.stop();
 
-        // remove recipes on disable so reloads don't duplicate
-        if (recipes != null)
-            recipes.close();
+            // remove recipes on disable so reloads don't duplicate
+            if (recipes != null)
+                recipes.close();
 
-        if (repository != null)
-            repository.close();
+            if (engines != null)
+                engines.stop();
 
-        if (engines != null)
-            engines.stop();
+            if (placedBackpacks != null)
+                placedBackpacks.shutdown();
 
-        if (placedBackpacks != null)
-            placedBackpacks.shutdown();
+            if (modelManager != null)
+                modelManager.shutdown();
 
-        if (modelManager != null)
-            modelManager.shutdown();
-
-        if (updateCheckerService != null)
-            updateCheckerService.stop();
+            if (updateCheckerService != null)
+                updateCheckerService.stop();
+        } finally {
+            try {
+                if (backpackMenuListener != null)
+                    backpackMenuListener.flushPendingSavesOnDisable();
+            } finally {
+                if (repository != null)
+                    repository.close();
+            }
+        }
 
         getLogger().info("modularpacks disabled.");
     }

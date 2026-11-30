@@ -5,6 +5,7 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CompletionException;
+import java.util.logging.Level;
 
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
@@ -104,7 +105,7 @@ public final class BackpackSaveManager {
 
             renderer.saveVisibleStorageToData(current);
             pending.usePreparedContents(current.data());
-            plugin.repo().saveBackpack(current.data());
+            plugin.repo().saveBackpackAsync(current.data());
             plugin.sessions().refreshLinkedBackpacksThrottled(current.backpackId(), current.data());
 
             dirtySinceTick.remove(player.getUniqueId());
@@ -172,6 +173,28 @@ public final class BackpackSaveManager {
         PendingSave existing = pendingSaves.remove(key);
         if (existing != null)
             existing.cancel();
+    }
+
+    /** Captures edits that have not yet reached the normal debounce deadline. */
+    public void flushOnDisable() {
+        for (var entry : pendingSaves.entrySet()) {
+            SaveKey key = entry.getKey();
+            PendingSave pending = entry.getValue();
+            pending.cancel();
+            Player player = Bukkit.getPlayer(key.playerId());
+            if (player == null)
+                continue;
+            BackpackMenuHolder current = openHolder(player, key.backpackId());
+            if (current == null)
+                continue;
+            try {
+                pending.usePreparedContents(current.data());
+                plugin.repo().saveBackpackAsync(current.data());
+            } catch (RuntimeException ex) {
+                plugin.getLogger().log(Level.SEVERE, "Could not capture pending backpack " + key.backpackId(), ex);
+            }
+        }
+        pendingSaves.clear();
     }
 
     public void clearPlayerData(UUID playerId) {

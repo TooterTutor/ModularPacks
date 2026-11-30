@@ -8,27 +8,44 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
+import java.util.function.Function;
+import java.util.logging.Logger;
 
 import io.github.tootertutor.ModularPacks.ModularPacksPlugin;
 import io.github.tootertutor.ModularPacks.resource.PlayerResourcePackPreference;
 
 public final class SQLiteBackpackRepository {
 
-    private final ModularPacksPlugin plugin;
+    private final File databaseFile;
+    private final Logger logger;
+    private final Function<BackpackData, byte[]> encodeContents;
+    private final SQLiteWorkQueue queue;
     private Connection connection;
 
     public SQLiteBackpackRepository(ModularPacksPlugin plugin) {
-        this.plugin = plugin;
+        this(new File(plugin.getDataFolder(), "backpacks.db"), plugin.getLogger(),
+                plugin.backpackStorage()::encodedContents);
+    }
+
+    SQLiteBackpackRepository(File databaseFile, Logger logger, Function<BackpackData, byte[]> encodeContents) {
+        this.databaseFile = databaseFile;
+        this.logger = logger;
+        this.encodeContents = encodeContents;
+        this.queue = new SQLiteWorkQueue(logger);
     }
 
     public void init() {
+        queue.write(this::initOnWorker);
+    }
+
+    private void initOnWorker() {
         try {
-            File dbFile = new File(plugin.getDataFolder(), "backpacks.db");
-            String url = "jdbc:sqlite:" + dbFile.getAbsolutePath();
+            String url = "jdbc:sqlite:" + databaseFile.getAbsolutePath();
 
             // Enable connection pooling optimizations for SQLite
             url += "?journal_mode=WAL&synchronous=NORMAL&cache_size=10000&temp_store=MEMORY";
@@ -130,18 +147,22 @@ public final class SQLiteBackpackRepository {
     }
 
     public void close() {
+        queue.close(this::closeOnWorker);
+    }
+
+    private void closeOnWorker() {
         try {
             if (connection != null && !connection.isClosed()) {
                 // Checkpoint WAL file before closing
                 try (Statement st = connection.createStatement()) {
                     st.execute("PRAGMA wal_checkpoint(TRUNCATE);");
                 } catch (SQLException e) {
-                    plugin.getLogger().warning("Failed to checkpoint WAL: " + e.getMessage());
+                    logger.warning("Failed to checkpoint WAL: " + e.getMessage());
                 }
                 connection.close();
             }
         } catch (SQLException e) {
-            plugin.getLogger().warning("Failed to close database connection: " + e.getMessage());
+            logger.warning("Failed to close database connection: " + e.getMessage());
         }
     }
 
@@ -151,13 +172,17 @@ public final class SQLiteBackpackRepository {
      */
     private Connection getConnection() throws SQLException {
         if (connection == null || connection.isClosed()) {
-            plugin.getLogger().warning("Database connection lost, reconnecting...");
-            init();
+            logger.warning("Database connection lost, reconnecting...");
+            initOnWorker();
         }
         return connection;
     }
 
     public BackpackData loadOrCreate(UUID backpackId, String backpackType) {
+        return queue.call(() -> loadOrCreateOnWorker(backpackId, backpackType));
+    }
+
+    private BackpackData loadOrCreateOnWorker(UUID backpackId, String backpackType) {
         BackpackData data = new BackpackData(backpackId, backpackType);
 
         try {
@@ -254,6 +279,10 @@ public final class SQLiteBackpackRepository {
      * or saving them.
      */
     public BackpackData loadModuleTickData(UUID backpackId, String backpackType) {
+        return queue.call(() -> loadModuleTickDataOnWorker(backpackId, backpackType));
+    }
+
+    private BackpackData loadModuleTickDataOnWorker(UUID backpackId, String backpackType) {
         BackpackData data = new BackpackData(backpackId, backpackType);
         try (PreparedStatement ps = getConnection().prepareStatement("""
                 SELECT own.share_host_id, own.share_password, own.is_shared,
@@ -297,7 +326,7 @@ public final class SQLiteBackpackRepository {
         }
 
         // Keep the existing initialization behavior for missing backpack or host rows.
-        return loadOrCreate(backpackId, backpackType);
+        return loadOrCreateOnWorker(backpackId, backpackType);
     }
 
     /**
@@ -305,6 +334,10 @@ public final class SQLiteBackpackRepository {
      * read.
      */
     public void loadModuleTickContents(BackpackData data) {
+        queue.write(() -> loadModuleTickContentsOnWorker(data));
+    }
+
+    private void loadModuleTickContentsOnWorker(BackpackData data) {
         UUID storageId = data.shareHostId() == null ? data.backpackId() : data.shareHostId();
         try (PreparedStatement ps = getConnection().prepareStatement(
                 "SELECT contents FROM backpacks WHERE backpack_id = ?")) {
@@ -336,6 +369,10 @@ public final class SQLiteBackpackRepository {
     }
 
     public String findBackpackType(UUID backpackId) {
+        return queue.call(() -> findBackpackTypeOnWorker(backpackId));
+    }
+
+    private String findBackpackTypeOnWorker(UUID backpackId) {
         if (backpackId == null)
             return null;
         try (PreparedStatement ps = getConnection().prepareStatement(
@@ -353,6 +390,10 @@ public final class SQLiteBackpackRepository {
     }
 
     public boolean isPlayerValidShareMember(UUID playerId, UUID backpackId) {
+        return queue.call(() -> isPlayerValidShareMemberOnWorker(playerId, backpackId));
+    }
+
+    private boolean isPlayerValidShareMemberOnWorker(UUID playerId, UUID backpackId) {
         // Check if a player is authorized to access a shared backpack
         // This includes: being a participant in a shared host, or having joined as a
         // player
@@ -361,7 +402,7 @@ public final class SQLiteBackpackRepository {
 
         try {
             // Load the backpack to check its share state
-            BackpackData data = loadOrCreate(backpackId, null);
+            BackpackData data = loadOrCreateOnWorker(backpackId, null);
             if (data == null)
                 return false;
 
@@ -378,6 +419,10 @@ public final class SQLiteBackpackRepository {
     }
 
     public BackpackData loadJoinerContents(UUID joinerId) {
+        return queue.call(() -> loadJoinerContentsOnWorker(joinerId));
+    }
+
+    private BackpackData loadJoinerContentsOnWorker(UUID joinerId) {
         // Load ONLY the joiner's original contents from their own row
         // Used when leaving a shared host to restore the joiner's items
         BackpackData data = new BackpackData(joinerId, null);
@@ -401,6 +446,10 @@ public final class SQLiteBackpackRepository {
     }
 
     public UUID findBackpackByUuidPrefix(String uuidPrefix) {
+        return queue.call(() -> findBackpackByUuidPrefixOnWorker(uuidPrefix));
+    }
+
+    private UUID findBackpackByUuidPrefixOnWorker(String uuidPrefix) {
         if (uuidPrefix == null || uuidPrefix.isEmpty())
             return null;
         try (PreparedStatement ps = getConnection().prepareStatement(
@@ -423,6 +472,10 @@ public final class SQLiteBackpackRepository {
     }
 
     public void ensureBackpackExists(UUID backpackId, String backpackType, UUID ownerUuid, String ownerName) {
+        queue.write(() -> ensureBackpackExistsOnWorker(backpackId, backpackType, ownerUuid, ownerName));
+    }
+
+    private void ensureBackpackExistsOnWorker(UUID backpackId, String backpackType, UUID ownerUuid, String ownerName) {
         if (backpackId == null || backpackType == null)
             return;
 
@@ -465,6 +518,10 @@ public final class SQLiteBackpackRepository {
     }
 
     public List<BackpackSummary> listBackpacksByOwner(UUID ownerUuid) {
+        return queue.call(() -> listBackpacksByOwnerOnWorker(ownerUuid));
+    }
+
+    private List<BackpackSummary> listBackpacksByOwnerOnWorker(UUID ownerUuid) {
         if (ownerUuid == null)
             return List.of();
         try (PreparedStatement ps = getConnection().prepareStatement("""
@@ -493,63 +550,108 @@ public final class SQLiteBackpackRepository {
     }
 
     public void saveBackpack(BackpackData data) {
-        // If this is a joined backpack, we need to:
-        // 1. Save contents to the HOST's backpack (so all joiners see changes)
-        // 2. Save share metadata to the JOINER's backpack (keep metadata separate)
-        // NOTE: Joiner's backup is saved separately in saveJoinerBackup() when joining
+        submitBackpackSave(data, true);
+    }
 
-        if (data.shareHostId() != null) {
-            // This is a joined backpack
-            UUID hostId = data.shareHostId();
-            UUID joinerId = data.backpackId();
+    /** Copies all mutable data before handing the save to the SQLite worker. */
+    public void saveBackpackAsync(BackpackData data) {
+        submitBackpackSave(data, false);
+    }
 
-            // Save contents to host (modifications visible to all joiners)
-            try (PreparedStatement ps = getConnection().prepareStatement(
-                    "UPDATE backpacks SET backpack_type = ?, contents = ?, sort_locked = ?, updated_at = ? WHERE backpack_id = ?")) {
-                ps.setString(1, data.backpackType());
-                ps.setBytes(2, plugin.backpackStorage().encodedContents(data));
-                ps.setBoolean(3, data.sortLocked());
-                ps.setLong(4, System.currentTimeMillis());
-                ps.setString(5, hostId.toString());
-                ps.executeUpdate();
-            } catch (SQLException e) {
-                throw new RuntimeException("Failed to save host backpack contents " + hostId, e);
+    private void submitBackpackSave(BackpackData data, boolean wait) {
+        var snapshot = new SaveSnapshot(data.backpackId(), data.getEffectiveBackpackId(), data.backpackType(),
+                copyBytes(encodeContents.apply(data)), data.sortLocked(), data.isShared(), data.sharePassword(),
+                data.backpackName(), Map.copyOf(data.installedModules()), copyBlobs(data.installedSnapshots()),
+                copyBlobs(data.moduleStates()));
+        queue.save(snapshot.backpackId(), snapshot.storageId(), () -> writeBackpack(snapshot), wait);
+    }
+
+    private record SaveSnapshot(UUID backpackId, UUID storageId, String type, byte[] contents, boolean sortLocked,
+            boolean shared, String password, String name, Map<Integer, UUID> modules, Map<UUID, byte[]> snapshots,
+            Map<UUID, byte[]> states) {
+    }
+
+    private static byte[] copyBytes(byte[] bytes) {
+        return bytes == null ? null : bytes.clone();
+    }
+
+    private static Map<UUID, byte[]> copyBlobs(Map<UUID, byte[]> blobs) {
+        Map<UUID, byte[]> copy = new HashMap<>();
+        blobs.forEach((id, bytes) -> copy.put(id, copyBytes(bytes)));
+        return copy;
+    }
+
+    private void writeBackpack(SaveSnapshot snapshot) {
+        try {
+            Connection conn = getConnection();
+            conn.setAutoCommit(false);
+            try {
+                writeBackpackRows(conn, snapshot);
+                replaceModules(conn, snapshot.storageId(), snapshot.modules(), snapshot.snapshots(), snapshot.states());
+                conn.commit();
+            } catch (SQLException | RuntimeException ex) {
+                try {
+                    conn.rollback();
+                } catch (SQLException rollbackFailure) {
+                    ex.addSuppressed(rollbackFailure);
+                    // Never turn auto-commit back on after a failed rollback.
+                    try {
+                        conn.close();
+                    } catch (SQLException closeFailure) {
+                        ex.addSuppressed(closeFailure);
+                    }
+                    connection = null;
+                }
+                throw ex;
+            } finally {
+                if (connection == conn) {
+                    conn.setAutoCommit(true);
+                }
             }
+        } catch (SQLException ex) {
+            throw new IllegalStateException("Failed to save backpack " + snapshot.backpackId(), ex);
+        }
+    }
 
-            // Save share metadata to joiner's backpack (don't overwrite host's metadata)
-            try (PreparedStatement ps = getConnection().prepareStatement(
-                    "UPDATE backpacks SET is_shared = ?, share_password = ?, share_host_id = ?, updated_at = ? WHERE backpack_id = ?")) {
-                ps.setBoolean(1, data.isShared());
-                ps.setString(2, data.sharePassword());
-                ps.setString(3, data.shareHostId() != null ? data.shareHostId().toString() : null);
-                ps.setLong(4, System.currentTimeMillis());
-                ps.setString(5, joinerId.toString());
-                ps.executeUpdate();
-            } catch (SQLException e) {
-                throw new RuntimeException("Failed to save joiner metadata " + joinerId, e);
+    private static void writeBackpackRows(Connection conn, SaveSnapshot snapshot) throws SQLException {
+        boolean linked = !snapshot.storageId().equals(snapshot.backpackId());
+        long now = System.currentTimeMillis();
+        String storageSql = linked
+                ? "UPDATE backpacks SET backpack_type = ?, contents = ?, sort_locked = ?, updated_at = ? WHERE backpack_id = ?"
+                : """
+                        UPDATE backpacks SET backpack_type = ?, contents = ?, sort_locked = ?, updated_at = ?,
+                            is_shared = ?, share_password = ?, share_host_id = NULL, backpack_name = ? WHERE backpack_id = ?
+                        """;
+        try (PreparedStatement ps = conn.prepareStatement(storageSql)) {
+            ps.setString(1, snapshot.type());
+            ps.setBytes(2, snapshot.contents());
+            ps.setBoolean(3, snapshot.sortLocked());
+            ps.setLong(4, now);
+            if (linked) {
+                ps.setString(5, snapshot.storageId().toString());
+            } else {
+                ps.setBoolean(5, snapshot.shared());
+                ps.setString(6, snapshot.password());
+                ps.setString(7, snapshot.name());
+                ps.setString(8, snapshot.storageId().toString());
             }
+            if (ps.executeUpdate() != 1)
+                throw new SQLException("Missing backpack storage row " + snapshot.storageId());
+        }
 
-            // Modules go to the host's backpack (shared state)
-            saveModules(hostId, data.installedModules(), data.installedSnapshots(), data.moduleStates());
-        } else {
-            // This is an own backpack (not joined)
-            try (PreparedStatement ps = getConnection().prepareStatement(
-                    "UPDATE backpacks SET backpack_type = ?, contents = ?, sort_locked = ?, updated_at = ?, is_shared = ?, share_password = ?, share_host_id = ?, backpack_name = ? WHERE backpack_id = ?")) {
-                ps.setString(1, data.backpackType());
-                ps.setBytes(2, plugin.backpackStorage().encodedContents(data));
-                ps.setBoolean(3, data.sortLocked());
-                ps.setLong(4, System.currentTimeMillis());
-                ps.setBoolean(5, data.isShared());
-                ps.setString(6, data.sharePassword());
-                ps.setString(7, data.shareHostId() != null ? data.shareHostId().toString() : null);
-                ps.setString(8, data.backpackName());
-                ps.setString(9, data.backpackId().toString());
-                ps.executeUpdate();
-            } catch (SQLException e) {
-                throw new RuntimeException("Failed to save backpack " + data.backpackId(), e);
+        if (linked) {
+            try (PreparedStatement ps = conn.prepareStatement("""
+                    UPDATE backpacks SET is_shared = ?, share_password = ?, share_host_id = ?, updated_at = ?
+                    WHERE backpack_id = ?
+                    """)) {
+                ps.setBoolean(1, snapshot.shared());
+                ps.setString(2, snapshot.password());
+                ps.setString(3, snapshot.storageId().toString());
+                ps.setLong(4, now);
+                ps.setString(5, snapshot.backpackId().toString());
+                if (ps.executeUpdate() != 1)
+                    throw new SQLException("Missing linked backpack row " + snapshot.backpackId());
             }
-
-            saveModules(data.backpackId(), data.installedModules(), data.installedSnapshots(), data.moduleStates());
         }
     }
 
@@ -560,6 +662,10 @@ public final class SQLiteBackpackRepository {
     }
 
     public void saveShareMetadataOnly(BackpackData data) {
+        queue.write(() -> saveShareMetadataOnlyOnWorker(data));
+    }
+
+    private void saveShareMetadataOnlyOnWorker(BackpackData data) {
         // Save ONLY the share metadata without touching contents
         // Used when joining/leaving to avoid overwriting backpack contents
         try (PreparedStatement ps = getConnection().prepareStatement(
@@ -577,35 +683,30 @@ public final class SQLiteBackpackRepository {
 
     /** Persists a storage-only change to the backpack that owns the contents. */
     public void saveContents(BackpackData data) {
+        byte[] contents = encodeContents.apply(data);
+        queue.write(() -> writeContents(data.backpackId(), contents, true));
+    }
+
+    private void writeContents(UUID backpackId, byte[] contents, boolean requireRow) {
         try (PreparedStatement ps = getConnection().prepareStatement(
                 "UPDATE backpacks SET contents = ?, updated_at = ? WHERE backpack_id = ?")) {
-            ps.setBytes(1, plugin.backpackStorage().encodedContents(data));
+            ps.setBytes(1, contents);
             ps.setLong(2, System.currentTimeMillis());
-            ps.setString(3, data.backpackId().toString());
-            if (ps.executeUpdate() != 1) {
-                throw new IllegalStateException("Missing backpack " + data.backpackId());
-            }
+            ps.setString(3, backpackId.toString());
+            if (ps.executeUpdate() != 1 && requireRow)
+                throw new IllegalStateException("Missing backpack " + backpackId);
         } catch (SQLException e) {
-            throw new RuntimeException("Failed to save contents for " + data.backpackId(), e);
+            throw new RuntimeException("Failed to save contents for " + backpackId, e);
         }
     }
 
     /**
-     * Save a joiner's backup contents when they first join a host.
-     * This preserves their original contents so they can be restored when leaving.
+     * Saves the joiner's personal contents without modifying the host's row or
+     * share metadata.
      */
     public void saveJoinerBackup(UUID joinerId, BackpackData data) {
-        // Save ONLY the contents to the joiner's row (metadata will be updated
-        // separately)
-        try (PreparedStatement ps = getConnection().prepareStatement(
-                "UPDATE backpacks SET contents = ?, updated_at = ? WHERE backpack_id = ?")) {
-            ps.setBytes(1, plugin.backpackStorage().encodedContents(data));
-            ps.setLong(2, System.currentTimeMillis());
-            ps.setString(3, joinerId.toString());
-            ps.executeUpdate();
-        } catch (SQLException e) {
-            throw new RuntimeException("Failed to save joiner backup for " + joinerId, e);
-        }
+        byte[] contents = encodeContents.apply(data);
+        queue.write(() -> writeContents(joinerId, contents, false));
     }
 
     /**
@@ -614,13 +715,17 @@ public final class SQLiteBackpackRepository {
      * Called when a host backpack goes back to private mode.
      */
     public java.util.List<UUID> disconnectAllJoinedBackpacks(UUID hostId) {
+        return queue.call(() -> disconnectAllJoinedBackpacksOnWorker(hostId));
+    }
+
+    private java.util.List<UUID> disconnectAllJoinedBackpacksOnWorker(UUID hostId) {
         if (hostId == null)
             return java.util.List.of();
 
         java.util.List<UUID> joinedIds = new java.util.ArrayList<>();
 
         // Collect joined backpack IDs first (so we can close their sessions)
-        try (PreparedStatement find = connection
+        try (PreparedStatement find = getConnection()
                 .prepareStatement("SELECT backpack_id FROM backpacks WHERE share_host_id = ?")) {
             find.setString(1, hostId.toString());
             try (ResultSet rs = find.executeQuery()) {
@@ -643,7 +748,7 @@ public final class SQLiteBackpackRepository {
             ps.setString(2, hostId.toString());
             int updated = ps.executeUpdate();
             if (updated > 0) {
-                plugin.getLogger().info(
+                logger.info(
                         "[ModularPacks] Disconnected " + updated + " joined backpack(s) from host " + hostId);
             }
         } catch (SQLException e) {
@@ -657,11 +762,15 @@ public final class SQLiteBackpackRepository {
      * List backpack IDs that are currently joined to the given host.
      */
     public java.util.List<UUID> listJoinedBackpacks(UUID hostId) {
+        return queue.call(() -> listJoinedBackpacksOnWorker(hostId));
+    }
+
+    private java.util.List<UUID> listJoinedBackpacksOnWorker(UUID hostId) {
         if (hostId == null)
             return java.util.List.of();
 
         java.util.List<UUID> out = new java.util.ArrayList<>();
-        try (PreparedStatement ps = connection
+        try (PreparedStatement ps = getConnection()
                 .prepareStatement("SELECT backpack_id FROM backpacks WHERE share_host_id = ?")) {
             ps.setString(1, hostId.toString());
             try (ResultSet rs = ps.executeQuery()) {
@@ -685,13 +794,17 @@ public final class SQLiteBackpackRepository {
     private void migrateColumn(Statement st, String table, String column, String definition) {
         try {
             st.executeUpdate("ALTER TABLE " + table + " ADD COLUMN " + column + " " + definition);
-            plugin.getLogger().info("Added column " + column + " to table " + table);
+            logger.info("Added column " + column + " to table " + table);
         } catch (SQLException e) {
             // Column already exists, ignore
         }
     }
 
     public PlayerResourcePackPreference loadResourcePackPreference(UUID playerId) {
+        return queue.call(() -> loadResourcePackPreferenceOnWorker(playerId));
+    }
+
+    private PlayerResourcePackPreference loadResourcePackPreferenceOnWorker(UUID playerId) {
         List<String> packIds = new ArrayList<>();
         boolean found = false;
         try (PreparedStatement ps = getConnection().prepareStatement("""
@@ -717,6 +830,10 @@ public final class SQLiteBackpackRepository {
     }
 
     public void saveResourcePackPreference(PlayerResourcePackPreference preference) {
+        queue.write(() -> saveResourcePackPreferenceOnWorker(preference));
+    }
+
+    private void saveResourcePackPreferenceOnWorker(PlayerResourcePackPreference preference) {
         try {
             Connection conn = getConnection();
             boolean previousAutoCommit = conn.getAutoCommit();
@@ -762,6 +879,10 @@ public final class SQLiteBackpackRepository {
      * slots.
      */
     public void saveChangedModules(BackpackData data, Set<UUID> changedModuleIds) {
+        queue.write(() -> saveChangedModulesOnWorker(data, changedModuleIds));
+    }
+
+    private void saveChangedModulesOnWorker(BackpackData data, Set<UUID> changedModuleIds) {
         if (changedModuleIds.isEmpty()) {
             return;
         }
@@ -801,46 +922,55 @@ public final class SQLiteBackpackRepository {
 
     public void saveModules(UUID backpackId, Map<Integer, UUID> slotToModule, Map<UUID, byte[]> snapshots,
             Map<UUID, byte[]> states) {
+        queue.write(() -> saveModulesOnWorker(backpackId, slotToModule, snapshots, states));
+    }
+
+    private void saveModulesOnWorker(UUID backpackId, Map<Integer, UUID> slotToModule, Map<UUID, byte[]> snapshots,
+            Map<UUID, byte[]> states) {
         try {
-            connection.setAutoCommit(false);
-
-            try (PreparedStatement del = getConnection().prepareStatement(
-                    "DELETE FROM backpack_modules WHERE backpack_id = ?")) {
-                del.setString(1, backpackId.toString());
-                del.executeUpdate();
-            }
-
-            try (PreparedStatement ins = getConnection().prepareStatement(
-                    "INSERT INTO backpack_modules(backpack_id, slot_index, module_id, module_snapshot, module_state) VALUES(?,?,?,?,?)")) {
-                for (Map.Entry<Integer, UUID> e : slotToModule.entrySet()) {
-                    UUID moduleId = e.getValue();
-
-                    ins.setString(1, backpackId.toString());
-                    ins.setInt(2, e.getKey());
-                    ins.setString(3, moduleId.toString());
-                    ins.setBytes(4, snapshots.get(moduleId));
-                    ins.setBytes(5, states.get(moduleId));
-                    ins.addBatch();
-                }
-                ins.executeBatch();
-            }
-
-            connection.commit();
-        } catch (SQLException e) {
+            Connection conn = getConnection();
+            conn.setAutoCommit(false);
             try {
-                connection.rollback();
-            } catch (SQLException ignored) {
+                replaceModules(conn, backpackId, slotToModule, snapshots, states);
+                conn.commit();
+            } catch (SQLException | RuntimeException ex) {
+                conn.rollback();
+                throw ex;
+            } finally {
+                conn.setAutoCommit(true);
             }
-            throw new RuntimeException("Failed to save modules for " + backpackId, e);
-        } finally {
-            try {
-                connection.setAutoCommit(true);
-            } catch (SQLException ignored) {
+        } catch (SQLException ex) {
+            throw new IllegalStateException("Failed to save modules for " + backpackId, ex);
+        }
+    }
+
+    private static void replaceModules(Connection conn, UUID backpackId, Map<Integer, UUID> slotToModule,
+            Map<UUID, byte[]> snapshots, Map<UUID, byte[]> states) throws SQLException {
+        try (PreparedStatement del = conn.prepareStatement("DELETE FROM backpack_modules WHERE backpack_id = ?")) {
+            del.setString(1, backpackId.toString());
+            del.executeUpdate();
+        }
+
+        try (PreparedStatement ins = conn.prepareStatement(
+                "INSERT INTO backpack_modules(backpack_id, slot_index, module_id, module_snapshot, module_state) VALUES(?,?,?,?,?)")) {
+            for (Map.Entry<Integer, UUID> entry : slotToModule.entrySet()) {
+                UUID moduleId = entry.getValue();
+                ins.setString(1, backpackId.toString());
+                ins.setInt(2, entry.getKey());
+                ins.setString(3, moduleId.toString());
+                ins.setBytes(4, snapshots.get(moduleId));
+                ins.setBytes(5, states.get(moduleId));
+                ins.addBatch();
             }
+            ins.executeBatch();
         }
     }
 
     public List<BackpackSummary> listUnownedBackpacks(int limit) {
+        return queue.call(() -> listUnownedBackpacksOnWorker(limit));
+    }
+
+    private List<BackpackSummary> listUnownedBackpacksOnWorker(int limit) {
         limit = Math.max(1, Math.min(500, limit));
         try (PreparedStatement ps = getConnection().prepareStatement("""
                 SELECT backpack_id, backpack_type, owner_uuid, owner_name, created_at, updated_at
@@ -878,6 +1008,10 @@ public final class SQLiteBackpackRepository {
     }
 
     public long logVoidedItem(VoidedItemRecord rec) {
+        return queue.call(() -> logVoidedItemOnWorker(rec));
+    }
+
+    private long logVoidedItemOnWorker(VoidedItemRecord rec) {
         if (rec == null || rec.itemBytes == null)
             return -1;
 
@@ -931,6 +1065,11 @@ public final class SQLiteBackpackRepository {
     }
 
     public List<VoidedItemSummary> listVoidedItemsByPlayer(UUID playerUuid, int limit, boolean includeRecovered) {
+        return queue.call(() -> listVoidedItemsByPlayerOnWorker(playerUuid, limit, includeRecovered));
+    }
+
+    private List<VoidedItemSummary> listVoidedItemsByPlayerOnWorker(UUID playerUuid, int limit,
+            boolean includeRecovered) {
         if (playerUuid == null)
             return List.of();
         limit = Math.max(1, Math.min(200, limit));
@@ -969,6 +1108,10 @@ public final class SQLiteBackpackRepository {
     }
 
     public VoidedItemRecord getVoidedItem(long id) {
+        return queue.call(() -> getVoidedItemOnWorker(id));
+    }
+
+    private VoidedItemRecord getVoidedItemOnWorker(long id) {
         if (id <= 0)
             return null;
         try (PreparedStatement ps = getConnection().prepareStatement("""
@@ -989,6 +1132,10 @@ public final class SQLiteBackpackRepository {
     }
 
     public boolean markVoidedItemRecovered(long id, UUID recoveredBy, String recoveredByName) {
+        return queue.call(() -> markVoidedItemRecoveredOnWorker(id, recoveredBy, recoveredByName));
+    }
+
+    private boolean markVoidedItemRecoveredOnWorker(long id, UUID recoveredBy, String recoveredByName) {
         if (id <= 0)
             return false;
         long now = System.currentTimeMillis();
