@@ -109,6 +109,23 @@ public final class BackpackStorageService {
     }
 
     /**
+     * Captures a detached snapshot on the server thread, if encoding is pending.
+     */
+    public EncodingSnapshot captureEncodingSnapshot(BackpackData data) {
+        if (!data.needsStorageEncoding()) {
+            return null;
+        }
+        return new EncodingSnapshot(data.storageRevision(), codec.serializeSnapshot(data.decodedContentsCopy()));
+    }
+
+    /** Contains only immutable data and can be compressed on a worker. */
+    public record EncodingSnapshot(long revision, String serialized) {
+        public byte[] compress() {
+            return BackpackStorageCodec.compressSnapshot(serialized);
+        }
+    }
+
+    /**
      * Copies the opaque encoded payload for session/repository synchronization.
      * Callers must not interpret the bytes as an item array.
      */

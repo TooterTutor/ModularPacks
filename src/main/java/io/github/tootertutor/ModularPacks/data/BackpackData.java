@@ -26,6 +26,7 @@ public final class BackpackData {
     // directly to an interaction: failed or abandoned edits must not change them.
     private BackpackStorage decodedContents;
     private boolean needsStorageEncoding;
+    private long storageRevision;
 
     private final Map<Integer, UUID> installedModules = new HashMap<>();
     private final Map<UUID, byte[]> installedSnapshots = new HashMap<>();
@@ -64,6 +65,7 @@ public final class BackpackData {
     }
 
     public void contentsBytes(byte[] bytes) {
+        storageRevision++;
         this.contentsBytes = bytes;
         this.decodedContents = null;
         this.needsStorageEncoding = false;
@@ -81,11 +83,23 @@ public final class BackpackData {
 
     public void stageDecodedContents(BackpackStorage contents) {
         decodedContents = contents.copy();
+        storageRevision++;
         needsStorageEncoding = true;
     }
 
     public boolean needsStorageEncoding() {
         return needsStorageEncoding;
+    }
+
+    public long storageRevision() {
+        return storageRevision;
+    }
+
+    /** Accepts background output only if it still represents an unsaved edit. */
+    public void cacheEncodedContentsIfCurrent(long revision, byte[] encoded) {
+        if (needsStorageEncoding && storageRevision == revision) {
+            cacheEncodedContents(encoded);
+        }
     }
 
     /** Caches a completed encoding without invalidating the live decoded slots. */

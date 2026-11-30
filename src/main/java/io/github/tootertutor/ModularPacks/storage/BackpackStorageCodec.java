@@ -41,6 +41,11 @@ public final class BackpackStorageCodec {
     }
 
     public byte[] encode(BackpackStorage storage) {
+        return compressSnapshot(serializeSnapshot(storage));
+    }
+
+    /** Serializes Bukkit item metadata on the server thread. */
+    String serializeSnapshot(BackpackStorage storage) {
         if (storage == null) {
             throw new IllegalArgumentException("storage cannot be null");
         }
@@ -64,8 +69,13 @@ public final class BackpackStorageCodec {
         }
         yaml.set("slots", serializedSlots);
 
+        return yaml.saveToString();
+    }
+
+    /** Compresses a detached snapshot without touching Bukkit objects. */
+    static byte[] compressSnapshot(String serialized) {
         try {
-            byte[] payload = gzip(yaml.saveToString().getBytes(StandardCharsets.UTF_8));
+            byte[] payload = gzip(serialized.getBytes(StandardCharsets.UTF_8));
             ByteArrayOutputStream bytes = new ByteArrayOutputStream(HEADER_SIZE + payload.length);
             try (DataOutputStream out = new DataOutputStream(bytes)) {
                 out.write(MAGIC);
