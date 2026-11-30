@@ -12,7 +12,10 @@ import java.util.concurrent.ConcurrentMap;
 import java.util.function.Function;
 
 import org.bukkit.Bukkit;
+import org.bukkit.Chunk;
+import org.bukkit.Location;
 import org.bukkit.Material;
+import org.bukkit.World;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
@@ -38,6 +41,7 @@ import io.github.tootertutor.ModularPacks.modules.crafting.CraftingModuleLogic;
 import io.github.tootertutor.ModularPacks.modules.feeding.FeedingEngine;
 import io.github.tootertutor.ModularPacks.modules.furnace.FurnaceEngine;
 import io.github.tootertutor.ModularPacks.modules.furnace.FurnaceModule;
+import io.github.tootertutor.ModularPacks.modules.furnace.FurnaceTickPass;
 import io.github.tootertutor.ModularPacks.modules.jukebox.JukeboxEngine;
 import io.github.tootertutor.ModularPacks.modules.magnet.MagnetVoidEngine;
 import io.github.tootertutor.ModularPacks.modules.restock.RestockEngine;
@@ -102,6 +106,7 @@ public final class ModuleEngineService {
     }
 
     private void tickOpenScreens() {
+        FurnaceTickPass furnacePass = new FurnaceTickPass();
         Set<UUID> openModuleIds = new HashSet<>();
         Set<UUID> openBackpackIds = new HashSet<>();
 
@@ -124,7 +129,7 @@ public final class ModuleEngineService {
                     openModuleIds.add(moduleId);
                     if (st == ScreenType.SMELTING || st == ScreenType.BLASTING || st == ScreenType.SMOKING) {
                         furnaceEngine.tickFurnaceScreen(player, backpackId, backpackType,
-                                moduleId, st, top, ENGINE_DT_TICKS);
+                                moduleId, st, top, ENGINE_DT_TICKS, furnacePass);
                     }
                 }
                 continue;
@@ -138,17 +143,18 @@ public final class ModuleEngineService {
             ScreenType st = msh.screenType();
             if (st == ScreenType.SMELTING || st == ScreenType.BLASTING || st == ScreenType.SMOKING) {
                 furnaceEngine.tickFurnaceScreen(player, msh.backpackId(), msh.backpackType(), msh.moduleId(), st, top,
-                        ENGINE_DT_TICKS);
+                        ENGINE_DT_TICKS, furnacePass);
             }
 
             // Later: add other engines here (stonecutter, smithing, etc.)
         }
 
-        tickCarriedBackpacks(openModuleIds, openBackpackIds);
-        tickPlacedBackpacks(openModuleIds, openBackpackIds);
+        tickCarriedBackpacks(openModuleIds, openBackpackIds, furnacePass);
+        tickPlacedBackpacks(openModuleIds, openBackpackIds, furnacePass);
     }
 
-    private void tickCarriedBackpacks(Set<UUID> openModuleIds, Set<UUID> openBackpackIds) {
+    private void tickCarriedBackpacks(Set<UUID> openModuleIds, Set<UUID> openBackpackIds,
+            FurnaceTickPass furnacePass) {
         Keys keys = plugin.keys();
 
         for (Player player : Bukkit.getOnlinePlayers()) {
@@ -172,7 +178,7 @@ public final class ModuleEngineService {
                 if (backpackType == null || backpackType.isBlank())
                     continue;
 
-                tickBackpack(player, backpackId, backpackType, openModuleIds, openBackpackIds);
+                tickBackpack(player, null, backpackId, backpackType, openModuleIds, openBackpackIds, furnacePass);
             }
         }
 
@@ -180,7 +186,8 @@ public final class ModuleEngineService {
         jukeboxEngine.cleanupOfflinePlayers();
     }
 
-    private void tickPlacedBackpacks(Set<UUID> openModuleIds, Set<UUID> openBackpackIds) {
+    private void tickPlacedBackpacks(Set<UUID> openModuleIds, Set<UUID> openBackpackIds,
+            FurnaceTickPass furnacePass) {
         // Keep block/render tracking in sync with world physics (water flow, support
         // loss, etc.) and clean up/drop items when placements break outside player
         // interactions.
@@ -190,21 +197,43 @@ public final class ModuleEngineService {
         var placedBackpacks = plugin.placedBackpacks().getAllPlaced();
 
         for (var placed : placedBackpacks.values()) {
-            if (!placed.isValid()) {
+            Location location = placed.location();
+            if (!canTickPlacedModules(location)) {
                 continue;
             }
 
-            // Placed backpacks tick with null player - modules need to handle this case
-            tickBackpack(null, placed.backpackId(), placed.backpackType(), openModuleIds, openBackpackIds);
+            tickBackpack(null, location, placed.backpackId(), placed.backpackType(), openModuleIds, openBackpackIds,
+                    furnacePass);
         }
+    }
+
+    private static boolean canTickPlacedModules(Location location) {
+        if (location == null)
+            return false;
+        World world = location.getWorld();
+        if (world == null)
+            return false;
+        return canTickPlacedModules(world, location.getBlockX() >> 4, location.getBlockZ() >> 4);
+    }
+
+    static boolean canTickPlacedModules(World world, int chunkX, int chunkZ) {
+        // Check before obtaining a chunk reference. Neither check should load the
+        // placement's chunk just to see whether its modules can run.
+        if (!world.isChunkLoaded(chunkX, chunkZ))
+            return false;
+
+        Chunk.LoadLevel level = world.getChunkAt(chunkX, chunkZ, false).getLoadLevel();
+        return level == Chunk.LoadLevel.TICKING || level == Chunk.LoadLevel.ENTITY_TICKING;
     }
 
     private void tickBackpack(
             Player player,
+            Location placement,
             UUID backpackId,
             String backpackType,
             Set<UUID> openModuleIds,
-            Set<UUID> openBackpackIds) {
+            Set<UUID> openBackpackIds,
+            FurnaceTickPass furnacePass) {
 
         var typeDef = plugin.cfg().findType(backpackType);
         if (typeDef == null)
@@ -258,11 +287,12 @@ public final class ModuleEngineService {
                     contentsChanged |= magnetVoidEngine.applyMagnet(player, data, logical,
                             readWhitelistFromState(data, magnetId),
                             magnetSnapshot, backpackId, backpackType, voidId, voidWhitelist, voidSnapshot);
-                } else {
-                    // Placed backpack: use block location
-                    contentsChanged |= applyPlacedBackpackMagnet(backpackId, logical, magnetId, magnetSnapshot, voidId,
-                            voidWhitelist,
-                            voidSnapshot, data);
+                } else if (placement != null) {
+                    // Use the eligible placement that triggered this pass, not another
+                    // location that happens to have the same backpack ID.
+                    contentsChanged |= magnetVoidEngine.applyMagnetAtLocation(placement, data, logical,
+                            readWhitelistFromState(data, magnetId),
+                            magnetSnapshot, backpackId, data.backpackType(), voidId, voidWhitelist, voidSnapshot);
                 }
             }
 
@@ -294,7 +324,8 @@ public final class ModuleEngineService {
         }
 
         // Ticking module states (furnace-like) is safe even if backpack GUI is open.
-        furnaceEngine.tickInstalledFurnaces(data, openModuleIds, ENGINE_DT_TICKS, snapshots, changedModuleIds);
+        furnaceEngine.tickInstalledFurnaces(data, openModuleIds, ENGINE_DT_TICKS, snapshots, changedModuleIds,
+                furnacePass);
 
         // Jukebox only works when player is present (carried backpacks)
         if (player != null) {
@@ -328,26 +359,17 @@ public final class ModuleEngineService {
             String backpackType,
             Set<UUID> openModuleIds,
             Set<UUID> openBackpackIds) {
-        tickBackpack(player, backpackId, backpackType, openModuleIds, openBackpackIds);
-    }
-
-    private boolean applyPlacedBackpackMagnet(UUID backpackId, BackpackStorage logical, UUID magnetId,
-            ItemStack magnetSnapshot,
-            UUID voidId, Set<Material> voidWhitelist, ItemStack voidSnapshot, BackpackData data) {
-        // Get the placed backpack location
-        var placedBackpack = plugin.placedBackpacks().getAllPlaced().values().stream()
-                .filter(pb -> pb.backpackId().equals(backpackId))
-                .findFirst()
-                .orElse(null);
-
-        if (placedBackpack == null || !placedBackpack.isValid()) {
-            return false;
+        Location placement = null;
+        if (player == null) {
+            placement = plugin.placedBackpacks().getPlacementLocations(backpackId).stream()
+                    .filter(ModuleEngineService::canTickPlacedModules)
+                    .findFirst().orElse(null);
+            if (placement == null)
+                return;
         }
 
-        // Use a special magnet implementation for placed backpacks
-        return magnetVoidEngine.applyMagnetAtLocation(placedBackpack.location(), data, logical,
-                readWhitelistFromState(data, magnetId),
-                magnetSnapshot, backpackId, data.backpackType(), voidId, voidWhitelist, voidSnapshot);
+        tickBackpack(player, placement, backpackId, backpackType, openModuleIds, openBackpackIds,
+                new FurnaceTickPass());
     }
 
     private boolean applyAutocrafting(Player player, BackpackData data, UUID moduleId, BackpackStorage logical) {

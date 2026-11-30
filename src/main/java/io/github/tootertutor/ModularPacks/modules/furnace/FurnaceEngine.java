@@ -42,8 +42,13 @@ public final class FurnaceEngine {
             UUID moduleId,
             ScreenType screenType,
             Inventory inv,
-            int dtTicks) {
+            int dtTicks,
+            FurnaceTickPass furnacePass) {
         BackpackData data = plugin.repo().loadModuleTickData(backpackId, backpackType);
+        if (!data.installedModules().containsValue(moduleId)
+                || !furnacePass.claim(data.getEffectiveBackpackId(), moduleId)) {
+            return;
+        }
 
         byte[] bytes = data.moduleStates().get(moduleId);
         FurnaceStateCodec.State stored = FurnaceStateCodec.decode(bytes);
@@ -86,7 +91,8 @@ public final class FurnaceEngine {
     }
 
     public void tickInstalledFurnaces(BackpackData data, Set<UUID> openModuleIds, int dtTicks,
-            Function<UUID, ItemStack> snapshots, Set<UUID> changedModuleIds) {
+            Function<UUID, ItemStack> snapshots, Set<UUID> changedModuleIds, FurnaceTickPass furnacePass) {
+        UUID storageId = data.getEffectiveBackpackId();
         for (UUID moduleId : data.installedModules().values()) {
             if (moduleId == null)
                 continue;
@@ -95,6 +101,9 @@ public final class FurnaceEngine {
 
             ScreenType st = resolveInstalledModuleScreenType(snapshots.apply(moduleId));
             if (st != ScreenType.SMELTING && st != ScreenType.BLASTING && st != ScreenType.SMOKING)
+                continue;
+
+            if (!furnacePass.claim(storageId, moduleId))
                 continue;
 
             byte[] stateBytes = data.moduleStates().get(moduleId);
