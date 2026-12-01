@@ -14,6 +14,7 @@ import org.bukkit.Material;
 import org.bukkit.block.ShulkerBox;
 import org.bukkit.entity.Player;
 import org.bukkit.event.EventHandler;
+import org.bukkit.event.EventPriority;
 import org.bukkit.event.Listener;
 import org.bukkit.event.inventory.ClickType;
 import org.bukkit.event.inventory.InventoryAction;
@@ -75,7 +76,7 @@ public final class BackpackMenuListener implements Listener {
     private final BackpackSettingsMenu settingsMenu;
 
     // UI-specific state (page navigation)
-    private final Map<UUID, Integer> ignoreCloseUntilTick = new HashMap<>();
+    private final Map<UUID, BackpackMenuHolder> resizingViews = new HashMap<>();
     private final Map<UUID, Integer> lastPageChangeTick = new HashMap<>();
 
     public BackpackMenuListener(ModularPacksPlugin plugin) {
@@ -90,7 +91,7 @@ public final class BackpackMenuListener implements Listener {
         this.saveManager = new BackpackSaveManager(plugin, renderer);
         this.inventoryService = new BackpackInventoryService(plugin);
         this.virtualStorageController = new BackpackVirtualStorageController(plugin, renderer, saveManager);
-        this.sortGuard = new SortingModGuard(plugin, renderer, inventoryService);
+        this.sortGuard = new SortingModGuard(plugin, renderer, inventoryService, saveManager);
         this.moduleHandler = new ModuleSocketHandler(plugin, renderer, screens, saveManager);
         this.sharingHost = new BackpackSharingHost(plugin, renderer, saveManager);
         this.sharingJoiner = new BackpackSharingJoiner(plugin, renderer, saveManager);
@@ -217,14 +218,6 @@ public final class BackpackMenuListener implements Listener {
             return;
         }
 
-        if (clickedTop && rawSlot >= 0 && rawSlot < visibleStorage && e.getAction() != InventoryAction.NOTHING) {
-            saveManager.markInteraction(player, holder);
-        }
-
-        if (!clickedTop && e.getAction() == InventoryAction.MOVE_TO_OTHER_INVENTORY) {
-            saveManager.markInteraction(player, holder);
-        }
-
         // Protect invalid slots on the last page
         if (clickedTop && holder.paginated()) {
             int raw = e.getRawSlot();
@@ -326,6 +319,8 @@ public final class BackpackMenuListener implements Listener {
 
                 boolean shiftRightClick = e.getClick() == ClickType.SHIFT_RIGHT;
                 if (shiftRightClick) {
+                    if (!beginExclusiveAction(player, holder))
+                        return;
                     boolean locked = holder.toggleSortLocked();
                     holder.data().sortLocked(locked);
                     player.sendMessage(Text.c(locked ? plugin.lang().text(player, "gui.feedback.locked")
@@ -343,7 +338,6 @@ public final class BackpackMenuListener implements Listener {
 
                     holder.sortMode(holder.sortMode().next());
                     renderer.render(holder);
-                    saveManager.scheduleSave(player, holder);
                     return;
                 }
 
@@ -354,7 +348,7 @@ public final class BackpackMenuListener implements Listener {
 
                 inventoryService.sortBackpack(holder, renderer);
                 renderer.render(holder);
-                saveManager.scheduleSave(player, holder);
+                saveManager.markInteraction(player, holder);
                 return;
             }
 
@@ -362,6 +356,8 @@ public final class BackpackMenuListener implements Listener {
             int modeSlot = SlotLayout.modeButtonSlot(topSize, holder.upgradeSlots(), holder.paginated(), sortSlot);
             if (modeSlot >= 0 && rawSlot == modeSlot) {
                 e.setCancelled(true);
+                if (!beginExclusiveAction(player, holder))
+                    return;
                 ItemStack cursor = player.getItemOnCursor();
                 if (ItemStacks.isNotAir(cursor)) {
                     var leftover = player.getInventory().addItem(cursor);
@@ -404,14 +400,6 @@ public final class BackpackMenuListener implements Listener {
             }
 
             e.setCancelled(true);
-            return;
-        }
-
-        // Schedule debounced save for normal storage moves
-        if (clickedTop && rawSlot >= 0 && rawSlot < visibleStorage) {
-            if (e.getAction() != InventoryAction.NOTHING) {
-                saveManager.markInteraction(player, holder);
-            }
         }
     }
 
@@ -470,9 +458,6 @@ public final class BackpackMenuListener implements Listener {
             if (rawSlot < topSize && rawSlot >= visibleStorage) {
                 e.setCancelled(true);
                 return;
-            } else if (rawSlot >= 0 && rawSlot < topSize) {
-                saveManager.markInteraction(player, holder);
-                break;
             }
         }
 
@@ -495,16 +480,15 @@ public final class BackpackMenuListener implements Listener {
         }
     }
 
-    @EventHandler(ignoreCancelled = true)
+    @EventHandler(priority = EventPriority.MONITOR, ignoreCancelled = true)
     public void onOpen(InventoryOpenEvent e) {
         if (!(e.getPlayer() instanceof Player player))
             return;
         if (!(e.getView().getTopInventory().getHolder() instanceof BackpackMenuHolder holder))
             return;
 
-        int now = Bukkit.getCurrentTick();
-        int ignoreUntil = ignoreCloseUntilTick.getOrDefault(player.getUniqueId(), -1);
-        if (now > ignoreUntil) {
+        plugin.sessions().storageOpened(holder);
+        if (!resizingViews.containsKey(player.getUniqueId())) {
             try {
                 player.playSound(player.getLocation(), plugin.cfg().backpackOpenSound(), 1.0f, 1.0f);
             } catch (Exception ignored) {
@@ -522,7 +506,7 @@ public final class BackpackMenuListener implements Listener {
             EjectResult moved = ejectProhibitedFromData(player, openHolder);
             if (moved.backpacks > 0 || moved.blocked > 0) {
                 renderer.render(openHolder);
-                saveManager.scheduleSave(player, openHolder);
+                saveManager.markInteraction(player, openHolder);
                 if (moved.backpacks > 0) {
                     player.sendMessage(Text
                             .c(plugin.lang().text(player, "gui.feedback.ejectedBackpacks", "count", moved.backpacks)));
@@ -637,16 +621,10 @@ public final class BackpackMenuListener implements Listener {
 
         // BACKPACK CLOSE
         if (e.getInventory().getHolder() instanceof BackpackMenuHolder holder) {
-            int now = Bukkit.getCurrentTick();
-            int ignoreUntil = ignoreCloseUntilTick.getOrDefault(player.getUniqueId(), -1);
-
-            if (now <= ignoreUntil) {
+            plugin.sessions().storageClosed(holder);
+            if (resizingViews.get(player.getUniqueId()) == holder) {
                 return;
             }
-
-            saveManager.cancelPendingSave(player, holder.backpackId());
-
-            renderer.saveVisibleStorageToData(holder);
 
             EjectResult moved = ejectProhibitedFromData(player, holder);
             if (moved.backpacks > 0) {
@@ -658,7 +636,9 @@ public final class BackpackMenuListener implements Listener {
                         Text.c(plugin.lang().text(player, "gui.feedback.ejectedItems", "count", moved.blocked)));
             }
 
-            plugin.repo().saveBackpack(holder.data());
+            if (moved.backpacks > 0 || moved.blocked > 0)
+                renderer.refreshSharedStorage(holder);
+            saveManager.flushSaveNow(player, holder);
             moduleHandler.refreshBackpackItemsFor(player, holder);
             plugin.sessions().refreshLinkedBackpacksThrottled(holder.backpackId(), holder.data());
             plugin.sessions().onRelatedInventoryClose(player, holder.backpackId());
@@ -669,7 +649,10 @@ public final class BackpackMenuListener implements Listener {
             }
 
             sortGuard.clearPlayerData(player.getUniqueId());
+            return;
         }
+
+        plugin.sessions().onOtherInventoryClose(player);
     }
 
     @EventHandler
@@ -679,9 +662,9 @@ public final class BackpackMenuListener implements Listener {
             return;
         UUID playerId = player.getUniqueId();
         plugin.sessions().releaseAllFor(playerId);
-        saveManager.clearPlayerData(playerId);
+
         sortGuard.clearPlayerData(playerId);
-        ignoreCloseUntilTick.remove(playerId);
+        resizingViews.remove(playerId);
         lastPageChangeTick.remove(playerId);
     }
 
@@ -692,22 +675,36 @@ public final class BackpackMenuListener implements Listener {
         if (clamped == holder.page())
             return;
 
-        holder.page(clamped);
-
-        saveManager.scheduleSave(player, holder);
-
         if (!plugin.cfg().resizeGui()) {
+            holder.page(clamped);
             renderer.render(holder);
             return;
         }
 
         // Reopen next tick (resize GUI mode)
-        int now = Bukkit.getCurrentTick();
-        ignoreCloseUntilTick.put(player.getUniqueId(), now + 1);
-
         Bukkit.getScheduler().runTask(plugin, () -> {
-            renderer.openMenu(player, holder.data(), holder.type(), holder.page(), holder.placedLocation());
+            if (player.isOnline() && player.getOpenInventory().getTopInventory().getHolder() == holder) {
+                UUID playerId = player.getUniqueId();
+                resizingViews.put(playerId, holder);
+                try {
+                    renderer.openMenu(player, holder.data(), holder.type(), clamped, holder.placedLocation());
+                } finally {
+                    resizingViews.remove(playerId, holder);
+                }
+            }
         });
+    }
+
+    private boolean beginExclusiveAction(Player player, BackpackMenuHolder holder) {
+        if (!holder.canConfigure(player, plugin.placedBackpacks())) {
+            player.sendMessage(Text.c(plugin.lang().text(player, "gui.settings.ownerOnly")));
+            return false;
+        }
+        if (plugin.sessions().beginExclusiveAction(holder))
+            return true;
+        player.sendMessage(Text.c(plugin.lang().get(player, "gui.sharing.storageBusy",
+                "&cClose the other linked backpack views before changing settings or upgrades.")));
+        return false;
     }
 
     private int pageCount(BackpackMenuHolder holder) {

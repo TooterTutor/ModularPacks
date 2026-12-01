@@ -9,7 +9,6 @@ import java.util.logging.Level;
 
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
-import org.bukkit.inventory.Inventory;
 import org.bukkit.scheduler.BukkitTask;
 
 import io.github.tootertutor.ModularPacks.ModularPacksPlugin;
@@ -26,23 +25,16 @@ public final class BackpackSaveManager {
 
     private static final long SAVE_DEBOUNCE_TICKS = 10;
     private static final long COMPRESSION_LEAD_TICKS = 2;
-    private static final int SAVE_QUIET_TICKS = 8;
-
     private final ModularPacksPlugin plugin;
     private final BackpackMenuRenderer renderer;
-
-    private final Map<UUID, Integer> lastStorageInteractionTick = new HashMap<>();
-    private final Map<UUID, Integer> dirtySinceTick = new HashMap<>();
-    private final Map<SaveKey, PendingSave> pendingSaves = new HashMap<>();
-
-    private record SaveKey(UUID playerId, UUID backpackId) {
-    }
+    private final Map<UUID, PendingSave> pendingSaves = new HashMap<>();
 
     private static final class PendingSave {
         private BukkitTask captureTask;
         private BukkitTask compressionTask;
         private BukkitTask saveTask;
         private BackpackData source;
+        private boolean full;
         private EncodingSnapshot snapshot;
         private CompletableFuture<byte[]> compressed;
 
@@ -59,7 +51,8 @@ public final class BackpackSaveManager {
         }
 
         void usePreparedContents(BackpackData data) {
-            if (source != data || !data.needsStorageEncoding() || data.storageRevision() != snapshot.revision())
+            if (snapshot == null || !source.sharesMenuContentsWith(data) || !data.needsStorageEncoding()
+                    || data.storageRevision() != snapshot.revision())
                 return;
 
             byte[] bytes = null;
@@ -78,48 +71,37 @@ public final class BackpackSaveManager {
     }
 
     public void markInteraction(Player player, BackpackMenuHolder holder) {
-        int now = Bukkit.getCurrentTick();
-        lastStorageInteractionTick.put(player.getUniqueId(), now);
-        dirtySinceTick.put(player.getUniqueId(), now);
-        scheduleSave(player, holder);
+        renderer.refreshSharedStorage(holder);
+        schedule(player, holder, false);
     }
 
     public void scheduleSave(Player player, BackpackMenuHolder holder) {
-        UUID backpackId = holder.backpackId();
-        SaveKey key = new SaveKey(player.getUniqueId(), backpackId);
-        cancelPendingSave(player, backpackId);
-
-        PendingSave pending = new PendingSave();
-        pending.captureTask = Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            BackpackMenuHolder current = openHolder(player, backpackId);
-            if (current != null)
-                startCompression(pending, current.data());
-        }, SAVE_DEBOUNCE_TICKS - COMPRESSION_LEAD_TICKS);
-        pending.saveTask = Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            pendingSaves.remove(key);
-            pending.cancelPreparation();
-
-            BackpackMenuHolder current = openHolder(player, backpackId);
-            if (current == null || !isSafeToPersist(player, Bukkit.getCurrentTick()))
-                return;
-
-            renderer.saveVisibleStorageToData(current);
-            pending.usePreparedContents(current.data());
-            plugin.repo().saveBackpackAsync(current.data());
-            plugin.sessions().refreshLinkedBackpacksThrottled(current.backpackId(), current.data());
-
-            dirtySinceTick.remove(player.getUniqueId());
-        }, SAVE_DEBOUNCE_TICKS);
-        pendingSaves.put(key, pending);
+        schedule(player, holder, true);
     }
 
-    private static BackpackMenuHolder openHolder(Player player, UUID backpackId) {
-        if (!player.isOnline())
-            return null;
-        Inventory top = player.getOpenInventory().getTopInventory();
-        return top.getHolder() instanceof BackpackMenuHolder current && current.backpackId().equals(backpackId)
-                ? current
-                : null;
+    private void schedule(Player player, BackpackMenuHolder holder, boolean full) {
+        BackpackData data = holder.data();
+        UUID owner = data.getEffectiveBackpackId();
+        PendingSave previous = pendingSaves.get(owner);
+        // Storage edits are already visible to a pending full save. Do not
+        // extend the exclusive module/settings window for ordinary clicks.
+        if (previous != null && previous.full && !full)
+            return;
+        if (previous != null)
+            previous.cancel();
+
+        PendingSave pending = new PendingSave();
+        pending.full = full;
+        pending.source = data;
+        pending.captureTask = Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            startCompression(pending, pending.source);
+        }, SAVE_DEBOUNCE_TICKS - COMPRESSION_LEAD_TICKS);
+        pending.saveTask = Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            pendingSaves.remove(owner, pending);
+            pending.cancelPreparation();
+            persist(pending, pending.source, false);
+        }, SAVE_DEBOUNCE_TICKS);
+        pendingSaves.put(owner, pending);
     }
 
     private void startCompression(PendingSave pending, BackpackData data) {
@@ -151,67 +133,42 @@ public final class BackpackSaveManager {
     }
 
     public void flushSaveNow(Player player, BackpackMenuHolder holder, boolean force) {
-        cancelPendingSave(player, holder.backpackId());
-
-        Inventory top = player.getOpenInventory().getTopInventory();
-        if (top.getHolder() instanceof BackpackMenuHolder current
-                && current.backpackId().equals(holder.backpackId())) {
-            renderer.saveVisibleStorageToData(current);
-            plugin.repo().saveBackpack(current.data());
-            plugin.sessions().refreshLinkedBackpacksThrottled(current.backpackId(), current.data());
-        } else {
-            // fallback: save the provided holder's data directly
-            plugin.repo().saveBackpack(holder.data());
-            plugin.sessions().refreshLinkedBackpacksThrottled(holder.backpackId(), holder.data());
+        BackpackData data = holder.data();
+        PendingSave pending = pendingSaves.remove(data.getEffectiveBackpackId());
+        if (pending != null) {
+            pending.cancel();
+            persist(pending, pending.source, true);
+        } else if (force || data.needsStorageEncoding()) {
+            persist(null, data, true);
         }
-
-        dirtySinceTick.remove(player.getUniqueId());
     }
 
-    public void cancelPendingSave(Player player, UUID backpackId) {
-        SaveKey key = new SaveKey(player.getUniqueId(), backpackId);
-        PendingSave existing = pendingSaves.remove(key);
-        if (existing != null)
-            existing.cancel();
+    private void persist(PendingSave pending, BackpackData data, boolean wait) {
+        if (pending != null)
+            pending.usePreparedContents(data);
+
+        if (pending != null && pending.full) {
+            if (wait)
+                plugin.repo().saveBackpack(data);
+            else
+                plugin.repo().saveBackpackAsync(data);
+        } else {
+            plugin.repo().saveMenuContents(data, wait);
+        }
+        plugin.sessions().refreshLinkedBackpacksThrottled(data.backpackId(), data);
     }
 
     /** Captures edits that have not yet reached the normal debounce deadline. */
     public void flushOnDisable() {
         for (var entry : pendingSaves.entrySet()) {
-            SaveKey key = entry.getKey();
             PendingSave pending = entry.getValue();
             pending.cancel();
-            Player player = Bukkit.getPlayer(key.playerId());
-            if (player == null)
-                continue;
-            BackpackMenuHolder current = openHolder(player, key.backpackId());
-            if (current == null)
-                continue;
             try {
-                pending.usePreparedContents(current.data());
-                plugin.repo().saveBackpackAsync(current.data());
+                persist(pending, pending.source, false);
             } catch (RuntimeException ex) {
-                plugin.getLogger().log(Level.SEVERE, "Could not capture pending backpack " + key.backpackId(), ex);
+                plugin.getLogger().log(Level.SEVERE, "Could not capture pending backpack " + entry.getKey(), ex);
             }
         }
         pendingSaves.clear();
-    }
-
-    public void clearPlayerData(UUID playerId) {
-        lastStorageInteractionTick.remove(playerId);
-        dirtySinceTick.remove(playerId);
-    }
-
-    private boolean isSafeToPersist(Player player, int now) {
-        if (player == null || !player.isOnline())
-            return false;
-
-        UUID playerId = player.getUniqueId();
-
-        int last = lastStorageInteractionTick.getOrDefault(playerId, Integer.MIN_VALUE);
-        if (last != Integer.MIN_VALUE && (now - last) <= SAVE_QUIET_TICKS)
-            return false;
-
-        return true;
     }
 }

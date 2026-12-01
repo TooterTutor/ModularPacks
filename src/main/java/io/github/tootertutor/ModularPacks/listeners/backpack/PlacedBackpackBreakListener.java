@@ -91,6 +91,13 @@ public final class PlacedBackpackBreakListener implements Listener {
             return;
         }
 
+        if (!placed.allowsAccess(player.getUniqueId(), data)) {
+            player.sendMessage(Text.c(plugin.lang().get(player, "backpack.access.ownerOnly",
+                    "&cOnly the player who placed this backpack can access it.")));
+            event.setCancelled(true);
+            return;
+        }
+
         // Get backpack type definition
         BackpackTypeDef typeDef = plugin.cfg().findType(placed.backpackType());
         if (typeDef == null) {
@@ -143,7 +150,7 @@ public final class PlacedBackpackBreakListener implements Listener {
                     BackpackData data = plugin.repo().loadOrCreate(placed.backpackId(), placed.backpackType());
                     BackpackTypeDef typeDef = plugin.cfg().findType(placed.backpackType());
 
-                    if (data != null && typeDef != null) {
+                    if (data != null && data.placedPublic() && typeDef != null) {
                         BackpackPickupEvent pickupEvent = new BackpackPickupEvent(
                                 null,
                                 placed.backpackId(),
@@ -193,7 +200,7 @@ public final class PlacedBackpackBreakListener implements Listener {
                     BackpackData data = plugin.repo().loadOrCreate(placed.backpackId(), placed.backpackType());
                     BackpackTypeDef typeDef = plugin.cfg().findType(placed.backpackType());
 
-                    if (data != null && typeDef != null) {
+                    if (data != null && data.placedPublic() && typeDef != null) {
                         BackpackPickupEvent pickupEvent = new BackpackPickupEvent(
                                 null,
                                 placed.backpackId(),

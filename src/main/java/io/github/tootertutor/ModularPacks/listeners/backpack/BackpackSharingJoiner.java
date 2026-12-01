@@ -40,27 +40,23 @@ public class BackpackSharingJoiner {
     public void leaveJoinedBackpack(Player player, BackpackMenuHolder holder) {
         saveManager.flushSaveNow(player, holder, true);
 
-        BackpackData restored = plugin.repo().loadJoinerContents(holder.backpackId());
-        if (restored != null) {
-            plugin.backpackStorage().copyEncodedContents(restored, holder.data());
-            holder.data().installedModules().clear();
-            holder.data().installedSnapshots().clear();
-            holder.data().moduleStates().clear();
-            if (restored.installedModules() != null) {
-                holder.data().installedModules().putAll(restored.installedModules());
-            }
-            if (restored.installedSnapshots() != null) {
-                holder.data().installedSnapshots().putAll(restored.installedSnapshots());
-            }
-            if (restored.moduleStates() != null) {
-                holder.data().moduleStates().putAll(restored.moduleStates());
-            }
-        }
-
-        holder.data().setShared(false);
-        holder.data().shareHostId(null);
-        holder.data().sharePassword("");
-        plugin.repo().saveBackpack(holder.data());
+        BackpackData data = holder.data();
+        data.setShared(false);
+        data.shareHostId(null);
+        data.sharePassword("");
+        // Unlinking reveals the personal row. Never write a joined view's
+        // contents or module snapshots back into that row.
+        plugin.repo().saveShareMetadataOnly(data);
+        BackpackData restored = plugin.repo().loadOrCreate(holder.backpackId(), holder.type().id());
+        plugin.backpackStorage().copyEncodedContents(restored, data);
+        data.sortLocked(restored.sortLocked());
+        holder.sortLocked(restored.sortLocked());
+        data.installedModules().clear();
+        data.installedModules().putAll(restored.installedModules());
+        data.installedSnapshots().clear();
+        data.installedSnapshots().putAll(restored.installedSnapshots());
+        data.moduleStates().clear();
+        data.moduleStates().putAll(restored.moduleStates());
         plugin.sessions().refreshLinkedBackpacksThrottled(holder.backpackId(), holder.data());
         renderer.render(holder);
     }
@@ -150,7 +146,9 @@ public class BackpackSharingJoiner {
                         return Collections.singletonList(ResponseAction.close());
                     }
 
-                    plugin.repo().saveJoinerBackup(holder.backpackId(), holder.data());
+                    if (holder.data().shareHostId() == null) {
+                        plugin.repo().saveJoinerBackup(holder.backpackId(), holder.data());
+                    }
 
                     holder.data().setShared(true);
                     holder.data().shareHostId(hostId);
@@ -164,7 +162,8 @@ public class BackpackSharingJoiner {
                             ResponseAction.close(),
                             ResponseAction.run(() -> {
                                 Bukkit.getScheduler().runTask(plugin, () -> {
-                                    renderer.openMenu(player, holder.backpackId(), holder.type().id(), holder.page());
+                                    renderer.openMenu(player, holder.backpackId(), holder.type().id(), holder.page(),
+                                            holder.placedLocation());
                                 });
                             }));
                 })

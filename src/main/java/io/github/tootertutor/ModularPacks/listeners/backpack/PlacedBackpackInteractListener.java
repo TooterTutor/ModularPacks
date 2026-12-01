@@ -106,6 +106,11 @@ public final class PlacedBackpackInteractListener implements Listener {
             return;
         }
 
+        if (!placed.allowsAccess(player.getUniqueId(), data)) {
+            sendOwnerOnly(player);
+            return;
+        }
+
         // Try to lock the backpack to this viewer
         boolean locked = plugin.sessions().tryLock(player, placed.backpackId(), false);
         if (!locked) {
@@ -132,7 +137,10 @@ public final class PlacedBackpackInteractListener implements Listener {
         }
 
         // Open the backpack GUI (page 0 = first page)
-        plugin.getBackpackMenuRenderer().openMenu(player, data, typeDef, 0, placed.location());
+        if (plugin.getBackpackMenuRenderer().openMenu(player, data, typeDef, 0, placed.location()) == null) {
+            plugin.sessions().onRelatedInventoryClose(player, placed.backpackId());
+            return;
+        }
         plugin.getServer().getPluginManager().callEvent(new BackpackOpenedEvent(
                 player,
                 placed.backpackId(),
@@ -176,6 +184,11 @@ public final class PlacedBackpackInteractListener implements Listener {
         if (data == null) {
             player.sendMessage(
                     Text.c(plugin.lang().get(player, "backpack.pickup.error", "&cFailed to load backpack data.")));
+            return;
+        }
+
+        if (!placed.allowsAccess(player.getUniqueId(), data)) {
+            sendOwnerOnly(player);
             return;
         }
 
@@ -228,5 +241,9 @@ public final class PlacedBackpackInteractListener implements Listener {
                 BackpackPickupCause.SHIFT_INTERACT,
                 backpackItem));
 
+    }
+    private void sendOwnerOnly(Player player) {
+        player.sendMessage(Text.c(plugin.lang().get(player, "backpack.access.ownerOnly",
+                "&cOnly the player who placed this backpack can access it.")));
     }
 }

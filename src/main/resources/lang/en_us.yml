@@ -170,6 +170,8 @@ errors:
 
 # Placeable Backpacks Messages
 backpack:
+  access:
+    ownerOnly: "&cOnly the player who placed this backpack can access it."
   placement:
     disabled: "&cPlaceable backpacks are disabled."
     no_permission: "&cYou don't have permission to place backpacks."
@@ -212,9 +214,9 @@ gui:
     locked: "&cLocked"
     unlocked: "&aUnlocked"
     settings: "&6Settings"
-    host: "&7Current mode: &bHost"
-    joined: "&7Current mode: &dJoined"
-    private: "&7Current mode: &cPrivate"
+    linkHost: "&7Linking: &bHost"
+    linkJoined: "&7Linking: &dJoined"
+    unlinked: "&7Linking: &fNot linked"
     emptySocket: "&eEmpty Module Slot"
     missingModule: "&cMissing Module Item"
     settingsLore:
@@ -262,15 +264,20 @@ gui:
     hosting: "&7Currently hosting this backpack"
     stopHosting: "&8[&6ʟ-ᴄʟɪᴄᴋ&8]&7 Stop hosting"
     setPassword: "&8[&6ʀ-ᴄʟɪᴄᴋ&8]&7 Set host password"
-    host: "&bSharing: Host"
+    linkHost: "&bLinking: Host"
     joinedLore: "&7Currently joined to a backpack"
     leave: "&8[&6ʟ-ᴄʟɪᴄᴋ&8]&7 Leave this backpack"
     changeHost: "&8[&6ʀ-ᴄʟɪᴄᴋ&8]&7 Join a different host"
-    joined: "&dSharing: Joined"
-    privateLore: "&7Your backpack is private"
+    linkJoined: "&dLinking: Joined"
+    unlinkedLore: "&7This backpack is not linked to any others."
+    placedPublic: "&aPlaced Access: Anyone"
+    placedOwnerOnly: "&ePlaced Access: Owner Only"
+    placedAccessDescription: "&7Controls who can open this backpack when placed."
+    placedAccessToggle: "&7Left-click to switch access."
+    ownerOnly: "&cOnly the player who placed this backpack can change its settings or upgrades."
     startHosting: "&8[&6ʟ-ᴄʟɪᴄᴋ&8]&7 Start hosting"
     join: "&8[&6ʀ-ᴄʟɪᴄᴋ&8]&7 Join shared backpack"
-    private: "&cSharing: Private"
+    unlinked: "&7Linking: Not linked"
     colorsDescription: "&7Edit backpack model color groups"
     currentColors: "&7Current colors:"
     openColors: "&8[&6ʟ-ᴄʟɪᴄᴋ&8]&7 Open color picker"
@@ -347,6 +354,7 @@ gui:
   sharing:
     disabled: "&cBackpack sharing is disabled."
     started: "&aBackpack is now shared!"
+    storageBusy: "&cClose the other linked backpack views before changing settings or upgrades."
     stopped: "&aBackpack is no longer shared."
     hostClosed: "&cThe host closed sharing; your backpack is now private."
     disconnected: "&cHost changed the password; you have been disconnected."

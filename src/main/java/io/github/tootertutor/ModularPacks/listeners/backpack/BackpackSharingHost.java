@@ -1,14 +1,13 @@
 package io.github.tootertutor.ModularPacks.listeners.backpack;
 
+import java.util.UUID;
+
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
-import org.bukkit.inventory.Inventory;
-import org.bukkit.inventory.InventoryHolder;
 
 import io.github.tootertutor.ModularPacks.ModularPacksPlugin;
 import io.github.tootertutor.ModularPacks.gui.BackpackMenuHolder;
 import io.github.tootertutor.ModularPacks.gui.BackpackMenuRenderer;
-import io.github.tootertutor.ModularPacks.gui.ModuleScreenHolder;
 import io.github.tootertutor.ModularPacks.util.Text;
 import net.wesjd.anvilgui.AnvilGUI;
 
@@ -44,8 +43,7 @@ public class BackpackSharingHost {
 
         holder.data().setShared(true);
         holder.data().shareHostId(null);
-        // Do a full save so contents+metadata are consistent immediately
-        plugin.repo().saveBackpack(holder.data());
+        plugin.repo().saveShareMetadataOnly(holder.data());
         plugin.sessions().refreshLinkedBackpacksThrottled(holder.backpackId(), holder.data());
 
         player.sendMessage(Text.c(plugin.lang().text(player, "gui.sharing.started")));
@@ -61,30 +59,13 @@ public class BackpackSharingHost {
         // Persist current state before changing mode
         saveManager.flushSaveNow(player, holder, true);
 
-        var joinedIds = plugin.repo().disconnectAllJoinedBackpacks(holder.backpackId());
-        for (var joinedId : joinedIds) {
-            for (Player online : Bukkit.getOnlinePlayers()) {
-                Inventory top = online.getOpenInventory().getTopInventory();
-                InventoryHolder invHolder = top != null ? top.getHolder() : null;
-                boolean matches = (invHolder instanceof BackpackMenuHolder bmh && joinedId.equals(bmh.backpackId()))
-                        || (invHolder instanceof ModuleScreenHolder msh && joinedId.equals(msh.backpackId()));
-                if (matches) {
-                    online.sendMessage(Text.c(plugin.lang().text(online, "gui.sharing.hostClosed")));
-                    online.closeInventory();
-                }
-            }
-
-            var viewerId = plugin.sessions().lockedTo(joinedId);
-            if (viewerId != null) {
-                plugin.sessions().releaseAllFor(viewerId);
-            }
-            plugin.sessions().releaseLock(joinedId);
-        }
+        plugin.sessions().closeSession(holder.backpackId(), "gui.sharing.hostClosed", player.getUniqueId());
+        closeAndDisconnectJoiners(holder, "gui.sharing.hostClosed");
 
         holder.data().setShared(false);
         holder.data().sharePassword("");
         holder.data().shareHostId(null);
-        plugin.repo().saveBackpack(holder.data());
+        plugin.repo().saveShareMetadataOnly(holder.data());
         plugin.sessions().refreshLinkedBackpacksThrottled(holder.backpackId(), holder.data());
 
         player.sendMessage(Text.c(plugin.lang().text(player, "gui.sharing.stopped")));
@@ -120,28 +101,7 @@ public class BackpackSharingHost {
 
                     // If password changed, disconnect all joined backpacks
                     if (passwordChanged) {
-                        var joinedIds = plugin.repo().disconnectAllJoinedBackpacks(holder.backpackId());
-                        for (var joinedId : joinedIds) {
-                            for (Player online : Bukkit.getOnlinePlayers()) {
-                                Inventory top = online.getOpenInventory().getTopInventory();
-                                InventoryHolder invHolder = top != null ? top.getHolder() : null;
-                                boolean matches = (invHolder instanceof BackpackMenuHolder bmh
-                                        && joinedId.equals(bmh.backpackId()))
-                                        || (invHolder instanceof ModuleScreenHolder msh
-                                                && joinedId.equals(msh.backpackId()));
-                                if (matches) {
-                                    online.sendMessage(
-                                            Text.c(plugin.lang().text(online, "gui.sharing.disconnected")));
-                                    online.closeInventory();
-                                }
-                            }
-
-                            var viewerId = plugin.sessions().lockedTo(joinedId);
-                            if (viewerId != null) {
-                                plugin.sessions().releaseAllFor(viewerId);
-                            }
-                            plugin.sessions().releaseLock(joinedId);
-                        }
+                        closeAndDisconnectJoiners(holder, "gui.sharing.disconnected");
                         player.sendMessage(Text.c(plugin.lang().text(player, "gui.sharing.passwordChanged")));
                     }
 
@@ -149,7 +109,8 @@ public class BackpackSharingHost {
                             AnvilGUI.ResponseAction.close(),
                             AnvilGUI.ResponseAction.run(() -> {
                                 Bukkit.getScheduler().runTask(plugin, () -> {
-                                    renderer.openMenu(player, holder.backpackId(), holder.type().id(), holder.page());
+                                    renderer.openMenu(player, holder.backpackId(), holder.type().id(), holder.page(),
+                                            holder.placedLocation());
                                 });
                             }));
                 })
@@ -158,5 +119,14 @@ public class BackpackSharingHost {
                 .title(plugin.lang().text(player, "gui.sharing.passwordTitle"))
                 .plugin(plugin)
                 .open(player);
+    }
+
+    private void closeAndDisconnectJoiners(BackpackMenuHolder host, String message) {
+        UUID hostId = host.backpackId();
+        for (UUID joinedId : plugin.repo().listJoinedBackpacks(hostId)) {
+            // Complete close handlers while the original link is still valid.
+            plugin.sessions().closeSession(joinedId, message);
+        }
+        plugin.repo().disconnectAllJoinedBackpacks(hostId);
     }
 }

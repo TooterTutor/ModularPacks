@@ -65,7 +65,7 @@ public final class ResourcePackMenu {
         NavRow nav = navRow(inventory.getSize());
         if (slot == nav.back()) {
             BackpackMenuHolder source = holder.source();
-            plugin.getBackpackMenuRenderer().openMenu(player, source.backpackId(), source.type().id(), source.page());
+            plugin.getBackpackMenuRenderer().openMenu(player, source.backpackId(), source.type().id(), source.page(), source.placedLocation());
             return;
         }
         if (slot == nav.disableAll()) {

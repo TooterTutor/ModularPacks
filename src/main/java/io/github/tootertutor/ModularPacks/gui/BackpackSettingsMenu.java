@@ -38,6 +38,7 @@ public final class BackpackSettingsMenu {
 
     private static final int SLOT_RESOURCE_PACKS = 2;
     private static final int SLOT_EQUIP = 6;
+    private static final int SLOT_PLACED_ACCESS = 4;
     private static final int SLOT_SHARING = 11;
     private static final int SLOT_COLORS = 13;
     private static final int SLOT_NAME = 15;
@@ -67,6 +68,8 @@ public final class BackpackSettingsMenu {
      * Open the settings menu for a backpack.
      */
     public void openSettingsMenu(Player player, BackpackMenuHolder holder) {
+        if (!canConfigure(player, holder))
+            return;
         BackpackData data = holder.data();
         SettingsMenuHolder settingsHolder = new SettingsMenuHolder(holder.backpackId(), holder);
         Inventory inv = plugin.getServer().createInventory(settingsHolder, 27,
@@ -99,6 +102,13 @@ public final class BackpackSettingsMenu {
                                     : plugin.lang().text(player, "gui.settings.equipLore"))));
         }
 
+        inv.setItem(SLOT_PLACED_ACCESS, createButton(
+                plugin.lang().text(player, data.placedPublic()
+                        ? "gui.settings.placedPublic" : "gui.settings.placedOwnerOnly"),
+                data.placedPublic() ? Material.IRON_DOOR : Material.IRON_TRAPDOOR,
+                List.of(plugin.lang().text(player, "gui.settings.placedAccessDescription"),
+                        plugin.lang().text(player, "gui.settings.placedAccessToggle"))));
+
         // Row 2: Dynamic sharing mode button (left)
         int slotSharing = SLOT_SHARING;
 
@@ -115,7 +125,7 @@ public final class BackpackSettingsMenu {
                 lore.add(plugin.lang().text(player, "gui.settings.stopHosting"));
                 lore.add(plugin.lang().text(player, "gui.settings.setPassword"));
                 inv.setItem(slotSharing,
-                        createButton(plugin.lang().text(player, "gui.settings.host"), Material.ENDER_EYE, lore));
+                        createButton(plugin.lang().text(player, "gui.settings.linkHost"), Material.ENDER_EYE, lore));
 
             } else {
                 // Currently joined
@@ -125,17 +135,17 @@ public final class BackpackSettingsMenu {
                 lore.add(plugin.lang().text(player, "gui.settings.leave"));
                 lore.add(plugin.lang().text(player, "gui.settings.changeHost"));
                 inv.setItem(slotSharing,
-                        createButton(plugin.lang().text(player, "gui.settings.joined"), Material.ENDER_PEARL, lore));
+                        createButton(plugin.lang().text(player, "gui.settings.linkJoined"), Material.ENDER_PEARL, lore));
             }
         } else {
-            // Private mode
+            // Not linked
             List<String> lore = new ArrayList<>();
-            lore.add(plugin.lang().text(player, "gui.settings.privateLore"));
+            lore.add(plugin.lang().text(player, "gui.settings.unlinkedLore"));
             lore.add("&7");
             lore.add(plugin.lang().text(player, "gui.settings.startHosting"));
             lore.add(plugin.lang().text(player, "gui.settings.join"));
             inv.setItem(slotSharing,
-                    createButton(plugin.lang().text(player, "gui.settings.private"), Material.BARRIER, lore));
+                    createButton(plugin.lang().text(player, "gui.settings.unlinked"), Material.BARRIER, lore));
         }
 
         // Row 2: Color settings (center)
@@ -192,7 +202,19 @@ public final class BackpackSettingsMenu {
      * Handle clicks in the settings menu.
      */
     public void handleClick(Player player, BackpackMenuHolder holder, int slot, ClickType click) {
+        if (!canConfigure(player, holder))
+            return;
         BackpackData data = holder.data();
+
+        if (slot == SLOT_PLACED_ACCESS) {
+            if (!click.isLeftClick() || click.isShiftClick())
+                return;
+            boolean publicAccess = !data.placedPublic();
+            plugin.repo().savePlacedAccess(holder.backpackId(), publicAccess);
+            data.placedPublic(publicAccess);
+            openSettingsMenu(player, holder);
+            return;
+        }
 
         if (slot == SLOT_RESOURCE_PACKS) {
             if (plugin.cfg().resourcePackEnabled()) {
@@ -258,9 +280,16 @@ public final class BackpackSettingsMenu {
 
         // Back button
         if (slot == SLOT_BACK) {
-            plugin.getBackpackMenuRenderer().openMenu(player, holder.backpackId(), holder.type().id(), holder.page());
+            plugin.getBackpackMenuRenderer().openMenu(player, holder.backpackId(), holder.type().id(), holder.page(), holder.placedLocation());
             return;
         }
+    }
+
+    private boolean canConfigure(Player player, BackpackMenuHolder holder) {
+        if (holder.canConfigure(player, plugin.placedBackpacks()))
+            return true;
+        player.sendMessage(Text.c(plugin.lang().text(player, "gui.settings.ownerOnly")));
+        return false;
     }
 
     /**

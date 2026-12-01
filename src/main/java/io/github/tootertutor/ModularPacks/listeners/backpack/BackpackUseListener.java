@@ -301,28 +301,11 @@ public final class BackpackUseListener implements Listener {
             }
 
             if (!hostStillShared) {
-                // Restore joiner's own contents and detach from host
-                var restored = plugin.repo().loadJoinerContents(backpackId);
-                if (restored != null) {
-                    plugin.backpackStorage().copyEncodedContents(restored, data);
-                    data.installedModules().clear();
-                    data.installedSnapshots().clear();
-                    data.moduleStates().clear();
-                    if (restored.installedModules() != null) {
-                        data.installedModules().putAll(restored.installedModules());
-                    }
-                    if (restored.installedSnapshots() != null) {
-                        data.installedSnapshots().putAll(restored.installedSnapshots());
-                    }
-                    if (restored.moduleStates() != null) {
-                        data.moduleStates().putAll(restored.moduleStates());
-                    }
-                }
-
                 data.setShared(false);
                 data.sharePassword("");
                 data.shareHostId(null);
-                plugin.repo().saveBackpack(data);
+                plugin.repo().saveShareMetadataOnly(data);
+                data = plugin.repo().loadOrCreate(backpackId, typeId);
             }
         }
 
@@ -330,19 +313,7 @@ public final class BackpackUseListener implements Listener {
         boolean reuseLoadedData = data != null && !data.isShared() && data.shareHostId() == null
                 && plugin.sessions().lockedTo(backpackId) == null
                 && player.getOpenInventory().getType() == InventoryType.CRAFTING;
-        // Attempt lock with takeover for shared backpacks (always force if joined)
-        boolean locked;
-        if (data != null && data.isShared()) {
-            // Shared backpack: always allow takeover to ensure exclusive view
-            locked = plugin.sessions().tryLock(player, backpackId, true);
-            if (locked && !data.isShareHost()) {
-                // We're a joiner taking over
-                player.sendMessage("You have taken over the shared backpack session.");
-            }
-        } else {
-            // Normal lock first
-            locked = plugin.sessions().tryLock(player, backpackId, false);
-        }
+        boolean locked = plugin.sessions().tryLock(player, backpackId, false);
 
         if (!locked) {
             String lockedTo = plugin.sessions().lockedToName(backpackId);

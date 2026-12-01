@@ -18,15 +18,26 @@ public final class BackpackData {
     private final UUID backpackId;
     private String backpackType;
 
-    // Versioned BackpackStorage bytes. Legacy ItemStackCodec bytes are migrated
-    // lazily.
-    private byte[] contentsBytes;
+    // A shared menu group owns one logical storage state, not one copy per viewer.
+    private MenuContents contents = new MenuContents();
 
-    // Only menu storage opts into a decoded cache. Never hand the owned slots
-    // directly to an interaction: failed or abandoned edits must not change them.
-    private BackpackStorage decodedContents;
-    private boolean needsStorageEncoding;
-    private long storageRevision;
+    private static final class MenuContents {
+        private byte[] encoded;
+        private BackpackStorage decoded;
+        private boolean needsEncoding;
+        private long revision;
+    }
+
+    public void useMenuContentsFrom(BackpackData active) {
+        if (!getEffectiveBackpackId().equals(active.getEffectiveBackpackId())) {
+            throw new IllegalArgumentException("Backpack menu storage owners do not match");
+        }
+        contents = active.contents;
+    }
+
+    public boolean sharesMenuContentsWith(BackpackData other) {
+        return contents == other.contents;
+    }
 
     private final Map<Integer, UUID> installedModules = new HashMap<>();
     private final Map<UUID, byte[]> installedSnapshots = new HashMap<>();
@@ -39,6 +50,16 @@ public final class BackpackData {
 
     // Sort fields
     private boolean sortLocked = false;
+
+    private boolean placedPublic = true; // Per physical backpack, never inherited from its host.
+
+    public boolean placedPublic() {
+        return placedPublic;
+    }
+
+    public void placedPublic(boolean allowed) {
+        placedPublic = allowed;
+    }
 
     // Settings fields
     private String backpackName = ""; // Empty string means use default type name
@@ -61,51 +82,51 @@ public final class BackpackData {
     }
 
     public byte[] contentsBytes() {
-        return contentsBytes;
+        return contents.encoded;
     }
 
     public void contentsBytes(byte[] bytes) {
-        storageRevision++;
-        this.contentsBytes = bytes;
-        this.decodedContents = null;
-        this.needsStorageEncoding = false;
+        contents.revision++;
+        contents.encoded = bytes;
+        contents.decoded = null;
+        contents.needsEncoding = false;
     }
 
     public BackpackStorage decodedContentsCopy() {
-        return decodedContents == null ? null : decodedContents.copy();
+        return contents.decoded == null ? null : contents.decoded.copy();
     }
 
     public void cacheDecodedContents(BackpackStorage contents) {
-        if (decodedContents == null) {
-            decodedContents = contents.copy();
+        if (this.contents.decoded == null) {
+            this.contents.decoded = contents.copy();
         }
     }
 
     public void stageDecodedContents(BackpackStorage contents) {
-        decodedContents = contents.copy();
-        storageRevision++;
-        needsStorageEncoding = true;
+        this.contents.decoded = contents.copy();
+        this.contents.revision++;
+        this.contents.needsEncoding = true;
     }
 
     public boolean needsStorageEncoding() {
-        return needsStorageEncoding;
+        return contents.needsEncoding;
     }
 
     public long storageRevision() {
-        return storageRevision;
+        return contents.revision;
     }
 
     /** Accepts background output only if it still represents an unsaved edit. */
     public void cacheEncodedContentsIfCurrent(long revision, byte[] encoded) {
-        if (needsStorageEncoding && storageRevision == revision) {
+        if (contents.needsEncoding && contents.revision == revision) {
             cacheEncodedContents(encoded);
         }
     }
 
     /** Caches a completed encoding without invalidating the live decoded slots. */
     public void cacheEncodedContents(byte[] encoded) {
-        contentsBytes = encoded;
-        needsStorageEncoding = false;
+        contents.encoded = encoded;
+        contents.needsEncoding = false;
     }
 
     public Map<Integer, UUID> installedModules() {
@@ -141,6 +162,14 @@ public final class BackpackData {
     }
 
     public void shareHostId(UUID hostId) {
+        if (!java.util.Objects.equals(this.shareHostId, hostId)) {
+            MenuContents detached = new MenuContents();
+            detached.encoded = contents.encoded;
+            detached.decoded = contents.decoded;
+            detached.needsEncoding = contents.needsEncoding;
+            detached.revision = contents.revision + 1;
+            contents = detached;
+        }
         this.shareHostId = hostId;
     }
 

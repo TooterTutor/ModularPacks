@@ -8,6 +8,7 @@ import java.util.UUID;
 
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
+import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataType;
@@ -17,7 +18,11 @@ import io.github.tootertutor.ModularPacks.api.modules.IModule;
 import io.github.tootertutor.ModularPacks.config.BackpackTypeDef;
 import io.github.tootertutor.ModularPacks.data.BackpackData;
 import io.github.tootertutor.ModularPacks.gui.BackpackMenuHolder;
+import io.github.tootertutor.ModularPacks.gui.ColorPickerHolder;
 import io.github.tootertutor.ModularPacks.gui.ModuleScreenHolder;
+import io.github.tootertutor.ModularPacks.gui.PumpSettingsHolder;
+import io.github.tootertutor.ModularPacks.gui.ResourcePackMenuHolder;
+import io.github.tootertutor.ModularPacks.gui.SettingsMenuHolder;
 import io.github.tootertutor.ModularPacks.item.BackpackItems;
 import io.github.tootertutor.ModularPacks.item.Keys;
 import io.github.tootertutor.ModularPacks.modules.quiver.QuiverSelectionMenuHolder;
@@ -33,12 +38,22 @@ public final class BackpackSessionManager {
     private static final int LINKED_REFRESH_MIN_TICKS = 20; // 1s, throttled for engines
     private static final int CLEANUP_INTERVAL_TICKS = 6000; // 5 minutes
     private static final int CLEANUP_INACTIVE_TICKS = 72000; // 1 hour
+    private static final int EXCLUSIVE_TRANSITION_TICKS = 12;
 
     private final ModularPacksPlugin plugin;
     private final BackpackItems backpackItems;
 
-    // backpackId -> viewerId
-    private final Map<UUID, UUID> lockedToViewer = new HashMap<>();
+    // Physical backpack -> viewer IDs. Private backpacks and non-storage screens
+    // are exclusive.
+    private final Map<UUID, Set<UUID>> viewersByBackpack = new HashMap<>();
+
+    // Effective owner -> live main storage menus, each with its own page and
+    // cursor.
+    private final Map<UUID, Set<BackpackMenuHolder>> storageViews = new HashMap<>();
+    private final Map<UUID, ExclusiveAction> exclusiveActions = new HashMap<>();
+
+    private record ExclusiveAction(UUID viewerId, int untilTick) {
+    }
 
     // backpackId -> last refresh tick
     private final Map<UUID, Integer> lastLinkedRefreshTick = new HashMap<>();
@@ -51,7 +66,13 @@ public final class BackpackSessionManager {
     }
 
     public UUID lockedTo(UUID backpackId) {
-        return backpackId == null ? null : lockedToViewer.get(backpackId);
+        if (backpackId == null)
+            return null;
+        for (UUID viewerId : viewersByBackpack.getOrDefault(backpackId, Set.of())) {
+            if (holdsSession(viewerId, backpackId))
+                return viewerId;
+        }
+        return null;
     }
 
     public String lockedToName(UUID backpackId) {
@@ -72,7 +93,7 @@ public final class BackpackSessionManager {
 
         Set<UUID> group = sharingGroup(backpackId);
         for (UUID memberId : group) {
-            UUID viewerId = lockedToViewer.get(memberId);
+            UUID viewerId = lockedTo(memberId);
             if (viewerId != null)
                 return viewerId;
         }
@@ -80,42 +101,112 @@ public final class BackpackSessionManager {
     }
 
     /**
-     * Attempt to lock the backpack to this viewer. If {@code adminOverride} is
-     * true and another viewer currently has it open, that viewer is closed and the
-     * lock is taken.
+     * Admits parallel storage menus for linked or publicly accessible placed backpacks. Other related
+     * screens remain exclusive, and admin overrides still close the group.
      */
     public boolean tryLock(Player viewer, UUID backpackId, boolean adminOverride) {
         if (viewer == null || backpackId == null)
             return false;
 
         UUID viewerId = viewer.getUniqueId();
-        UUID current = lockedToViewer.get(backpackId);
-
-        if (current == null) {
-            lockedToViewer.put(backpackId, viewerId);
-            closeGroupSessions(backpackId, viewerId);
+        if (!adminOverride && viewersByBackpack.getOrDefault(backpackId, Set.of()).contains(viewerId)
+                && isViewerStillInSession(viewerId, backpackId))
             return true;
+
+        Set<UUID> group = sharingGroup(backpackId);
+        if (adminOverride) {
+            closeGroupSessions(group, viewerId);
+        } else {
+            for (UUID id : group) {
+                for (UUID other : viewersByBackpack.getOrDefault(id, Set.of())) {
+                    if (other.equals(viewerId) || !holdsSession(other, id))
+                        continue;
+                    Player player = Bukkit.getPlayer(other);
+                    if (transitioning(id, other) || player == null || !(player.getOpenInventory().getTopInventory()
+                            .getHolder() instanceof BackpackMenuHolder menu) || !menu.backpackId().equals(id)
+                            || (!menu.data().isShared() && menu.data().shareHostId() == null
+                                    && !(menu.isPlacedContext() && menu.data().placedPublic())))
+                        return false;
+                }
+            }
         }
 
-        if (current.equals(viewerId))
-            return true;
-
-        // Stale lock: viewer no longer actually looking at this backpack.
-        if (!isViewerStillInSession(current, backpackId)) {
-            lockedToViewer.put(backpackId, viewerId);
-            closeGroupSessions(backpackId, viewerId);
-            return true;
-        }
-
-        // Live locks are not stealable by normal viewers. Letting another player
-        // take over while the first viewer is still open creates a save/close race
-        // that can duplicate items when the backpack is later removed.
-        if (!adminOverride)
-            return false;
-
-        closeGroupSessions(backpackId, viewerId);
-        lockedToViewer.put(backpackId, viewerId);
+        viewersByBackpack.computeIfAbsent(backpackId, id -> new HashSet<>()).add(viewerId);
         return true;
+    }
+
+    public boolean prepareMenu(BackpackMenuHolder holder) {
+        UUID owner = holder.data().getEffectiveBackpackId();
+        for (BackpackMenuHolder active : activeStorageViews(owner)) {
+            if (active.logicalSlots() != holder.logicalSlots())
+                return false; // A configuration change cannot split live storage state.
+            holder.data().useMenuContentsFrom(active.data());
+            // Changing the sort lock requires exclusive access.
+            holder.data().sortLocked(active.data().sortLocked());
+            holder.sortLocked(active.sortLocked());
+            break;
+        }
+        return true;
+    }
+
+    public void storageOpened(BackpackMenuHolder holder) {
+        storageViews.computeIfAbsent(holder.data().getEffectiveBackpackId(), id -> new HashSet<>()).add(holder);
+    }
+
+    public void storageClosed(BackpackMenuHolder holder) {
+        UUID owner = holder.data().getEffectiveBackpackId();
+        var views = storageViews.get(owner);
+        if (views != null) {
+            views.remove(holder);
+            if (views.isEmpty())
+                storageViews.remove(owner);
+        }
+    }
+
+    public Set<BackpackMenuHolder> storagePeers(BackpackMenuHolder holder) {
+        var peers = new HashSet<>(activeStorageViews(holder.data().getEffectiveBackpackId()));
+        peers.remove(holder);
+        return peers;
+    }
+
+    private Set<BackpackMenuHolder> activeStorageViews(UUID owner) {
+        var views = storageViews.get(owner);
+        if (views == null)
+            return Set.of();
+        views.removeIf(holder -> !holder.viewer().isOnline()
+                || holder.viewer().getOpenInventory().getTopInventory().getHolder() != holder);
+        if (views.isEmpty())
+            storageViews.remove(owner);
+        return views;
+    }
+
+    public boolean beginExclusiveAction(BackpackMenuHolder holder) {
+        if (!storagePeers(holder).isEmpty())
+            return false;
+        // Covers next-tick screen transitions and debounced socket edits.
+        exclusiveActions.put(holder.backpackId(), new ExclusiveAction(holder.viewer().getUniqueId(),
+                Bukkit.getCurrentTick() + EXCLUSIVE_TRANSITION_TICKS));
+        return true;
+    }
+
+    private boolean transitioning(UUID backpackId, UUID viewerId) {
+        ExclusiveAction action = exclusiveActions.get(backpackId);
+        return action != null && action.viewerId().equals(viewerId)
+                && Bukkit.getCurrentTick() - action.untilTick() <= 0;
+    }
+
+    private boolean holdsSession(UUID viewerId, UUID backpackId) {
+        Player player = Bukkit.getPlayer(viewerId);
+        return player != null && player.isOnline()
+                && (transitioning(backpackId, viewerId) || isViewerStillInSession(viewerId, backpackId));
+    }
+
+    public void onOtherInventoryClose(Player player) {
+        UUID viewerId = player.getUniqueId();
+        for (var entry : viewersByBackpack.entrySet()) {
+            if (entry.getValue().contains(viewerId))
+                onRelatedInventoryClose(player, entry.getKey());
+        }
     }
 
     /**
@@ -129,36 +220,30 @@ public final class BackpackSessionManager {
             return;
 
         UUID viewerId = viewer.getUniqueId();
-        UUID current = lockedToViewer.get(backpackId);
-        if (current == null || !current.equals(viewerId))
+        if (!viewersByBackpack.getOrDefault(backpackId, Set.of()).contains(viewerId))
             return;
 
         Bukkit.getScheduler().runTaskLater(plugin, () -> {
-            // Only unlock if they didn't transition into another session screen.
             if (isViewerStillInSession(viewerId, backpackId))
                 return;
-
-            UUID cur2 = lockedToViewer.get(backpackId);
-            if (cur2 != null && cur2.equals(viewerId)) {
-                lockedToViewer.remove(backpackId);
-            }
+            releaseViewer(backpackId, viewerId);
         }, 2L);
     }
 
     public void releaseAllFor(UUID viewerId) {
         if (viewerId == null)
             return;
-
-        lockedToViewer.entrySet().removeIf(e -> viewerId.equals(e.getValue()));
+        for (UUID backpackId : Set.copyOf(viewersByBackpack.keySet()))
+            releaseViewer(backpackId, viewerId);
     }
 
-    /**
-     * Release the lock for a specific backpack ID, regardless of who holds it.
-     */
-    public void releaseLock(UUID backpackId) {
-        if (backpackId == null)
-            return;
-        lockedToViewer.remove(backpackId);
+    private void releaseViewer(UUID backpackId, UUID viewerId) {
+        Set<UUID> viewers = viewersByBackpack.get(backpackId);
+        if (viewers != null && viewers.remove(viewerId) && viewers.isEmpty())
+            viewersByBackpack.remove(backpackId);
+        ExclusiveAction action = exclusiveActions.get(backpackId);
+        if (action != null && action.viewerId().equals(viewerId))
+            exclusiveActions.remove(backpackId);
     }
 
     /**
@@ -241,6 +326,18 @@ public final class BackpackSessionManager {
             return backpackId.equals(qsh.backpackId());
         }
 
+        if (holder instanceof SettingsMenuHolder settings)
+            return backpackId.equals(settings.backpackId());
+        if (holder instanceof ColorPickerHolder picker)
+            return backpackId.equals(picker.backpackMenuHolder().backpackId());
+        if (holder instanceof ResourcePackMenuHolder resource && resource.source() != null)
+            return backpackId.equals(resource.source().backpackId());
+        if (holder instanceof PumpSettingsHolder pump)
+            return backpackId.equals(pump.backpackId());
+        ExclusiveAction action = exclusiveActions.get(backpackId);
+        if (top.getType() == InventoryType.ANVIL && action != null && action.viewerId().equals(viewerId))
+            return true; // Settings' AnvilGUI dialogs do not expose our holder.
+
         // Check all registered modules for active sessions
         for (IModule module : ModularPacksAPI.getInstance().getModuleRegistry().getAllModules()) {
             UUID moduleBackpackId = module.getSessionBackpackId(p);
@@ -252,29 +349,35 @@ public final class BackpackSessionManager {
         return false;
     }
 
-    private void closeGroupSessions(UUID backpackId, UUID exceptViewer) {
-        if (backpackId == null)
-            return;
+    public void closeSession(UUID backpackId, String message) {
+        closeSession(backpackId, message, null);
+    }
 
-        Set<UUID> group = sharingGroup(backpackId);
-
-        for (Player p : Bukkit.getOnlinePlayers()) {
-            if (exceptViewer != null && exceptViewer.equals(p.getUniqueId()))
+    public void closeSession(UUID backpackId, String message, UUID exceptViewer) {
+        for (UUID viewerId : Set.copyOf(viewersByBackpack.getOrDefault(backpackId, Set.of()))) {
+            if (viewerId.equals(exceptViewer))
                 continue;
-
-            boolean inSession = false;
-            for (UUID id : group) {
-                if (isViewerStillInSession(p.getUniqueId(), id)) {
-                    inSession = true;
-                    break;
-                }
+            Player viewer = Bukkit.getPlayer(viewerId);
+            if (viewer != null && isViewerStillInSession(viewerId, backpackId)) {
+                viewer.sendMessage(Text.c(plugin.lang().text(viewer, message)));
+                viewer.closeInventory();
             }
+            releaseViewer(backpackId, viewerId);
+        }
+    }
 
-            if (!inSession)
-                continue;
-
-            p.sendMessage(Text.c("&cAnother player has taken over this backpack."));
-            p.closeInventory();
+    private void closeGroupSessions(Set<UUID> group, UUID exceptViewer) {
+        for (UUID id : group) {
+            for (UUID viewerId : Set.copyOf(viewersByBackpack.getOrDefault(id, Set.of()))) {
+                if (viewerId.equals(exceptViewer))
+                    continue;
+                Player player = Bukkit.getPlayer(viewerId);
+                if (player != null && isViewerStillInSession(viewerId, id)) {
+                    player.sendMessage(Text.c("&cAnother player has taken over this backpack."));
+                    player.closeInventory();
+                }
+                releaseViewer(id, viewerId);
+            }
         }
     }
 

@@ -53,6 +53,14 @@ public final class PlacedBackpack {
         return ownerId;
     }
 
+    public boolean isOwnedBy(UUID playerId) {
+        return playerId != null && playerId.equals(ownerId);
+    }
+
+    public boolean allowsAccess(UUID playerId, BackpackData data) {
+        return data.placedPublic() || isOwnedBy(playerId);
+    }
+
     public String ownerName() {
         return ownerName;
     }

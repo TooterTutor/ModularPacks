@@ -44,7 +44,7 @@ public final class QuiverSourceResolver {
                 continue;
             }
             UUID lockedViewer = plugin.sessions().lockedViewerInGroup(reference.backpackId());
-            if (lockedViewer != null && !lockedViewer.equals(player.getUniqueId())) {
+            if (lockedViewer != null) {
                 continue;
             }
 
@@ -90,7 +90,7 @@ public final class QuiverSourceResolver {
             return false;
         }
         UUID lockedViewer = plugin.sessions().lockedViewerInGroup(source.backpackId());
-        if (lockedViewer != null && !lockedViewer.equals(player.getUniqueId())) {
+        if (lockedViewer != null) {
             return false;
         }
 

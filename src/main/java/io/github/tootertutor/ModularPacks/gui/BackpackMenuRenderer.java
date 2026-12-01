@@ -36,98 +36,56 @@ public final class BackpackMenuRenderer {
     }
 
     public Inventory openMenu(Player player, UUID backpackId, String typeId) {
-        var type = plugin.cfg().findType(typeId);
-        if (type == null)
-            return null;
-
-        BackpackData data = plugin.repo().loadOrCreate(backpackId, type.id());
-
-        BackpackMenuLayout layout = BackpackMenuLayout.create(type.rows(), 0, plugin.cfg().resizeGui());
-        boolean paginated = layout.paginated();
-        int invSize = layout.inventorySize();
-        int pageSize = layout.pageSize();
-        List<Integer> upgradeSlots = SlotLayout.upgradeSocketSlots(invSize, type.upgradeSlots(), paginated);
-
-        BackpackMenuHolder holder = new BackpackMenuHolder(
-                backpackId,
-                type,
-                data,
-                null,
-                paginated,
-                pageSize,
-                upgradeSlots);
-
-        Component title = buildBackpackTitle(player, type, data);
-        Inventory inv = Bukkit.createInventory(holder, invSize, title);
-        holder.setInventory(inv);
-        holder.viewer(player);
-
-        holder.page(layout.page());
-
-        render(holder);
-
-        player.openInventory(inv);
-        return inv;
+        return openMenu(player, backpackId, typeId, 0);
     }
 
     public Inventory openMenu(Player player, UUID backpackId, String typeId, int page) {
+        return openMenu(player, backpackId, typeId, page, null);
+    }
+
+    public Inventory openMenu(Player player, UUID backpackId, String typeId, int page, Location placedLocation) {
         var type = plugin.cfg().findType(typeId);
-        if (type == null)
+        if (type == null || !plugin.sessions().tryLock(player, backpackId, false))
             return null;
 
-        BackpackData data = plugin.repo().loadOrCreate(backpackId, type.id());
-
-        BackpackMenuLayout layout = BackpackMenuLayout.create(type.rows(), page, plugin.cfg().resizeGui());
-        boolean paginated = layout.paginated();
-        int invSize = layout.inventorySize();
-        int pageSize = layout.pageSize();
-        List<Integer> upgradeSlots = SlotLayout.upgradeSocketSlots(invSize, type.upgradeSlots(), paginated);
-
-        BackpackMenuHolder holder = new BackpackMenuHolder(backpackId, type, data, null, paginated, pageSize,
-                upgradeSlots);
-
-        holder.page(layout.page());
-
-        Component title = buildBackpackTitle(player, type, data);
-        Inventory inv = Bukkit.createInventory(holder, invSize, title);
-        holder.setInventory(inv);
-        holder.viewer(player);
-
-        render(holder);
-
-        player.openInventory(inv);
-        return inv;
+        return openMenu(player, plugin.repo().loadOrCreate(backpackId, type.id()), type, page, placedLocation);
     }
 
     public void openMenu(Player player, BackpackData data, BackpackTypeDef type, int page) {
         openMenu(player, data, type, page, null);
     }
 
-    public void openMenu(Player player, BackpackData data, BackpackTypeDef type, int page, Location placedLocation) {
+    public Inventory openMenu(Player player, BackpackData data, BackpackTypeDef type, int page,
+            Location placedLocation) {
+        if (placedLocation != null) {
+            var placed = plugin.placedBackpacks().getAt(placedLocation);
+            if (placed == null || !data.backpackId().equals(placed.backpackId())
+                    || !placed.allowsAccess(player.getUniqueId(), data))
+                return null;
+        }
+        if (!plugin.sessions().tryLock(player, data.backpackId(), false))
+            return null;
         BackpackMenuLayout layout = BackpackMenuLayout.create(type.rows(), page, plugin.cfg().resizeGui());
-        boolean paginated = layout.paginated();
-        int invSize = layout.inventorySize();
-        int pageSize = layout.pageSize();
-        List<Integer> upgradeSlots = SlotLayout.upgradeSocketSlots(invSize, type.upgradeSlots(), paginated);
-
-        BackpackMenuHolder holder = new BackpackMenuHolder(
-                data.backpackId(),
-                type,
-                data,
-                placedLocation,
-                paginated,
-                pageSize,
-                upgradeSlots);
-
+        List<Integer> upgradeSlots = SlotLayout.upgradeSocketSlots(
+                layout.inventorySize(), type.upgradeSlots(), layout.paginated());
+        BackpackMenuHolder holder = new BackpackMenuHolder(data.backpackId(), type, data, placedLocation,
+                layout.paginated(), layout.pageSize(), upgradeSlots);
         holder.page(layout.page());
 
         Component title = buildBackpackTitle(player, type, data);
-        Inventory inv = Bukkit.createInventory(holder, invSize, title);
+        Inventory inv = Bukkit.createInventory(holder, layout.inventorySize(), title);
         holder.setInventory(inv);
         holder.viewer(player);
-
+        if (!plugin.sessions().prepareMenu(holder)) {
+            plugin.sessions().onRelatedInventoryClose(player, holder.backpackId());
+            return null;
+        }
         render(holder);
-        player.openInventory(inv);
+        if (player.openInventory(inv) == null) {
+            plugin.sessions().onRelatedInventoryClose(player, holder.backpackId());
+            return null;
+        }
+        return inv;
     }
 
     private Component buildBackpackTitle(Player player, BackpackTypeDef type, BackpackData data) {
@@ -161,6 +119,8 @@ public final class BackpackMenuRenderer {
                 inv.setItem(visibleSlot, renderStorageStack(holder.viewer(), holder.data(), stored));
             }
         }
+
+        holder.renderedStorage(storage);
 
         // bottom row (nav row) with fillers + optional buttons + upgrade sockets
         renderNavRow(holder);
@@ -206,6 +166,24 @@ public final class BackpackMenuRenderer {
             }
             if (before.get(logicalSlot) != after.get(logicalSlot)) {
                 renderStorageSlot(holder, after, logicalSlot);
+            }
+        }
+    }
+
+    /**
+     * Refresh other pages from the same logical storage without touching their
+     * cursors.
+     */
+    public void refreshSharedStorage(BackpackMenuHolder source) {
+        var storage = plugin.backpackStorage().loadForMenu(source.data(), source.logicalSlots());
+        source.renderedStorage(storage);
+        for (BackpackMenuHolder peer : plugin.sessions().storagePeers(source)) {
+            if (!peer.data().sharesMenuContentsWith(source.data()))
+                continue;
+            BackpackStorage rendered = peer.renderedStorage();
+            if (rendered != null) {
+                renderChangedStorageSlots(peer, rendered, storage);
+                peer.renderedStorage(storage);
             }
         }
     }
@@ -295,14 +273,17 @@ public final class BackpackMenuRenderer {
     private void renderModeButton(Player player, Inventory inv, BackpackData data, int slot) {
         List<String> lore = new ArrayList<>(plugin.lang().lines(player, "gui.navigation.settingsLore"));
 
+        lore.add(plugin.lang().text(player, data.placedPublic()
+                ? "gui.settings.placedPublic" : "gui.settings.placedOwnerOnly"));
+
         if (data.isShared()) {
             if (data.isShareHost()) {
-                lore.add(plugin.lang().text(player, "gui.navigation.host"));
+                lore.add(plugin.lang().text(player, "gui.navigation.linkHost"));
             } else {
-                lore.add(plugin.lang().text(player, "gui.navigation.joined"));
+                lore.add(plugin.lang().text(player, "gui.navigation.linkJoined"));
             }
         } else {
-            lore.add(plugin.lang().text(player, "gui.navigation.private"));
+            lore.add(plugin.lang().text(player, "gui.navigation.unlinked"));
         }
 
         inv.setItem(slot, namedItem(Material.REPEATER, plugin.lang().text(player, "gui.navigation.settings"), lore));

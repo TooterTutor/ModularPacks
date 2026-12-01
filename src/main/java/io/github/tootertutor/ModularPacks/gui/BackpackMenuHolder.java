@@ -8,8 +8,10 @@ import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.InventoryHolder;
 
+import io.github.tootertutor.ModularPacks.PlacedBackpackManager;
 import io.github.tootertutor.ModularPacks.config.BackpackTypeDef;
 import io.github.tootertutor.ModularPacks.data.BackpackData;
+import io.github.tootertutor.ModularPacks.storage.BackpackStorage;
 
 public final class BackpackMenuHolder implements InventoryHolder {
 
@@ -31,6 +33,16 @@ public final class BackpackMenuHolder implements InventoryHolder {
     private boolean sortLocked = false;
 
     private Inventory inventory;
+    private BackpackStorage renderedStorage;
+
+    public BackpackStorage renderedStorage() {
+        return renderedStorage;
+    }
+
+    public void renderedStorage(BackpackStorage storage) {
+        renderedStorage = storage;
+    }
+
     private Player viewer;
 
     public Player viewer() {
@@ -73,6 +85,14 @@ public final class BackpackMenuHolder implements InventoryHolder {
 
     public boolean isPlacedContext() {
         return placedLocation != null;
+    }
+
+    /** Placed backpacks can be configured only by the player who placed them. */
+    public boolean canConfigure(Player player, PlacedBackpackManager placements) {
+        if (!isPlacedContext())
+            return true;
+        var placed = placements.getAt(placedLocation);
+        return placed != null && backpackId.equals(placed.backpackId()) && placed.isOwnedBy(player.getUniqueId());
     }
 
     public boolean paginated() {

@@ -83,6 +83,7 @@ public final class SQLiteBackpackRepository {
                 migrateColumn(st, "backpacks", "created_at", "INTEGER");
                 migrateColumn(st, "backpacks", "updated_at", "INTEGER");
                 migrateColumn(st, "backpacks", "is_shared", "BOOLEAN DEFAULT 0");
+                migrateColumn(st, "backpacks", "placed_public", "BOOLEAN NOT NULL DEFAULT 1");
                 migrateColumn(st, "backpacks", "share_password", "TEXT");
                 migrateColumn(st, "backpacks", "share_host_id", "TEXT");
                 migrateColumn(st, "backpacks", "sort_locked", "BOOLEAN DEFAULT 0");
@@ -200,13 +201,14 @@ public final class SQLiteBackpackRepository {
             // Load share metadata from the requesting backpackId
             UUID effectiveId = backpackId;
             try (PreparedStatement ps = conn.prepareStatement(
-                    "SELECT share_host_id, share_password, is_shared FROM backpacks WHERE backpack_id = ?")) {
+                    "SELECT share_host_id, share_password, is_shared, placed_public FROM backpacks WHERE backpack_id = ?")) {
                 ps.setString(1, backpackId.toString());
                 try (ResultSet rs = ps.executeQuery()) {
                     if (rs.next()) {
                         String hostIdStr = rs.getString("share_host_id");
                         String password = rs.getString("share_password");
                         boolean isShared = rs.getBoolean("is_shared");
+                        data.placedPublic(rs.getBoolean("placed_public"));
 
                         if (hostIdStr != null) {
                             // This is a joined backpack; load host's data
@@ -697,6 +699,21 @@ public final class SQLiteBackpackRepository {
         saveModules(storageId, data.installedModules(), data.installedSnapshots(), data.moduleStates());
     }
 
+    /** Updates access for the physical backpack without changing any linked row. */
+    public void savePlacedAccess(UUID backpackId, boolean publicAccess) {
+        queue.write(() -> {
+            try (PreparedStatement ps = getConnection().prepareStatement(
+                    "UPDATE backpacks SET placed_public = ? WHERE backpack_id = ?")) {
+                ps.setBoolean(1, publicAccess);
+                ps.setString(2, backpackId.toString());
+                if (ps.executeUpdate() != 1)
+                    throw new IllegalStateException("Missing backpack " + backpackId);
+            } catch (SQLException ex) {
+                throw new IllegalStateException("Could not save placed access for backpack " + backpackId, ex);
+            }
+        });
+    }
+
     public void saveShareMetadataOnly(BackpackData data) {
         UUID requestId = data.backpackId();
         UUID storageId = data.getEffectiveBackpackId();
@@ -728,6 +745,15 @@ public final class SQLiteBackpackRepository {
     public void saveContents(BackpackData data) {
         byte[] contents = encodeContents.apply(data);
         queue.write(() -> writeContents(data.backpackId(), contents, true));
+    }
+
+    /**
+     * Saves the group's storage without replacing module state or changing links.
+     */
+    public void saveMenuContents(BackpackData data, boolean wait) {
+        UUID storageId = data.getEffectiveBackpackId();
+        byte[] contents = copyBytes(encodeContents.apply(data));
+        queue.save(storageId, storageId, () -> writeContents(storageId, contents, true), wait, true);
     }
 
     private void writeContents(UUID backpackId, byte[] contents, boolean requireRow) {

@@ -60,6 +60,15 @@ public final class ModuleSocketHandler {
             BackpackMenuHolder holder,
             int invSlot) {
         e.setCancelled(true);
+        if (!holder.canConfigure(player, plugin.placedBackpacks())) {
+            player.sendMessage(Text.c(plugin.lang().text(player, "gui.settings.ownerOnly")));
+            return;
+        }
+        if (!plugin.sessions().beginExclusiveAction(holder)) {
+            player.sendMessage(Text.c(plugin.lang().get(player, "gui.sharing.storageBusy",
+                    "&cClose the other linked backpack views before changing settings or upgrades.")));
+            return;
+        }
 
         ItemStack clicked = e.getCurrentItem();
         ItemStack cursor = e.getCursor();

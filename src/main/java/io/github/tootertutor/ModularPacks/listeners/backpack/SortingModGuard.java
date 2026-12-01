@@ -29,6 +29,7 @@ public final class SortingModGuard {
     private final ModularPacksPlugin plugin;
     private final BackpackMenuRenderer renderer;
     private final BackpackInventoryService inventoryService;
+    private final BackpackSaveManager saveManager;
 
     private final Map<UUID, Integer> sortBurstTick = new HashMap<>();
     private final Map<UUID, Integer> sortBurstCount = new HashMap<>();
@@ -37,10 +38,11 @@ public final class SortingModGuard {
     private final Map<UUID, Integer> sortBurstNotifiedAtTick = new HashMap<>();
 
     public SortingModGuard(ModularPacksPlugin plugin, BackpackMenuRenderer renderer,
-            BackpackInventoryService inventoryService) {
+            BackpackInventoryService inventoryService, BackpackSaveManager saveManager) {
         this.plugin = plugin;
         this.renderer = renderer;
         this.inventoryService = inventoryService;
+        this.saveManager = saveManager;
     }
 
     public boolean isSortingModBurst(Player player, int now) {
@@ -84,7 +86,7 @@ public final class SortingModGuard {
 
         boolean changed = stashCursorIntoBackpackOrPlayer(player, holder);
         if (changed) {
-            plugin.repo().saveBackpack(holder.data());
+            saveManager.markInteraction(player, holder);
         }
 
         Bukkit.getScheduler().runTask(plugin, player::updateInventory);
