@@ -8,10 +8,9 @@ import java.util.Set;
 import java.util.UUID;
 
 /**
- * Caches what kind of tick work a backpack can do. Active modules still load
- * current state
- * through SQLite's ordered queue. Eligibility belongs to the effective storage;
- * requested backpack IDs are mapped separately so link changes cannot reuse it.
+ * Caches what kind of tick work a backpack can do, separately from its state.
+ * Eligibility belongs to the effective storage; requested backpack IDs are
+ * mapped separately so link changes cannot reuse an old decision.
  */
 public final class ModuleTickEligibilityCache {
 

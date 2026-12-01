@@ -9,6 +9,7 @@ import java.util.concurrent.FutureTask;
 import java.util.concurrent.RejectedExecutionException;
 import java.util.concurrent.ThreadPoolExecutor;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.atomic.AtomicReference;
 import java.util.function.Supplier;
 import java.util.logging.Level;
 import java.util.logging.Logger;
@@ -26,6 +27,23 @@ final class SQLiteWorkQueue {
     // disk writes fail.
     private final Map<SaveKey, Runnable> uncommitted = new LinkedHashMap<>();
 
+    private record QueueState(int pending, boolean hasFailedSave) {
+    }
+
+    private final AtomicReference<QueueState> state = new AtomicReference<>(new QueueState(0, false));
+
+    /**
+     * Uses a committed cache only if no work crossed the read. The caller falls
+     * back to the queue on a miss or if a write could change the result.
+     */
+    <T> T readCacheIfIdle(Supplier<T> read) {
+        QueueState before = state.get();
+        if (before.pending() != 0 || before.hasFailedSave() || worker.isShutdown())
+            return null;
+        T result = read.get();
+        return before == state.get() && !worker.isShutdown() ? result : null;
+    }
+
     private record SaveKey(UUID backpackId, UUID storageId) {
     }
 
@@ -34,7 +52,7 @@ final class SQLiteWorkQueue {
     }
 
     <T> T call(Supplier<T> action) {
-        FutureTask<T> task = new FutureTask<>(() -> {
+        FutureTask<T> task = trackedTask(() -> {
             drainSaves();
             return action.get();
         });
@@ -51,7 +69,7 @@ final class SQLiteWorkQueue {
 
     void save(UUID backpackId, UUID storageId, Runnable action, boolean wait) {
         SaveKey key = new SaveKey(backpackId, storageId);
-        FutureTask<Void> task = new FutureTask<>(() -> {
+        FutureTask<Void> task = trackedTask(() -> {
             boolean first = uncommitted.isEmpty();
             uncommitted.remove(key);
             uncommitted.put(key, action);
@@ -72,7 +90,7 @@ final class SQLiteWorkQueue {
     }
 
     void close(Runnable closeConnection) {
-        FutureTask<Void> task = new FutureTask<>(() -> {
+        FutureTask<Void> task = trackedTask(() -> {
             try {
                 drainSaves();
             } catch (RuntimeException ex) {
@@ -101,9 +119,21 @@ final class SQLiteWorkQueue {
         }
     }
 
+    private <T> FutureTask<T> trackedTask(Supplier<T> action) {
+        return new FutureTask<>(() -> {
+            try {
+                return action.get();
+            } finally {
+                boolean hasFailedSave = !uncommitted.isEmpty();
+                state.updateAndGet(current -> new QueueState(current.pending() - 1, hasFailedSave));
+            }
+        });
+    }
+
     private synchronized void enqueue(Runnable task) {
         if (worker.isShutdown())
             throw new IllegalStateException("ModularPacks SQLite queue is closed");
+        state.updateAndGet(current -> new QueueState(current.pending() + 1, current.hasFailedSave()));
         // Block only under overload rather than discarding a snapshot or violating
         // FIFO.
         try {

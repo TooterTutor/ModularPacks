@@ -26,6 +26,7 @@ public final class SQLiteBackpackRepository {
     private final Function<BackpackData, byte[]> encodeContents;
     private final SQLiteWorkQueue queue;
     private final ModuleTickEligibilityCache moduleTickEligibility = new ModuleTickEligibilityCache();
+    private final ModuleTickStateCache moduleTickStates = new ModuleTickStateCache();
     private Connection connection;
 
     public SQLiteBackpackRepository(ModularPacksPlugin plugin) {
@@ -46,6 +47,7 @@ public final class SQLiteBackpackRepository {
 
     private void initOnWorker() {
         moduleTickEligibility.clear();
+        moduleTickStates.clear();
         try {
             String url = "jdbc:sqlite:" + databaseFile.getAbsolutePath();
 
@@ -155,6 +157,7 @@ public final class SQLiteBackpackRepository {
     public void close() {
         queue.close(this::closeOnWorker);
         moduleTickEligibility.clear();
+        moduleTickStates.clear();
     }
 
     private void closeOnWorker() {
@@ -286,7 +289,19 @@ public final class SQLiteBackpackRepository {
      * or saving them.
      */
     public BackpackData loadModuleTickData(UUID backpackId, String backpackType) {
-        return queue.call(() -> loadModuleTickDataOnWorker(backpackId, backpackType));
+        BackpackData cached = queue.readCacheIfIdle(() -> moduleTickStates.find(backpackId));
+        if (cached != null)
+            return cached;
+
+        return queue.call(() -> {
+            BackpackData current = moduleTickStates.find(backpackId);
+            if (current != null)
+                return current;
+
+            current = loadModuleTickDataOnWorker(backpackId, backpackType);
+            moduleTickStates.remember(current);
+            return current;
+        });
     }
 
     private BackpackData loadModuleTickDataOnWorker(UUID backpackId, String backpackType) {
@@ -479,7 +494,10 @@ public final class SQLiteBackpackRepository {
     }
 
     public void ensureBackpackExists(UUID backpackId, String backpackType, UUID ownerUuid, String ownerName) {
-        queue.write(() -> ensureBackpackExistsOnWorker(backpackId, backpackType, ownerUuid, ownerName));
+        queue.write(() -> {
+            moduleTickStates.invalidateStorage(backpackId);
+            ensureBackpackExistsOnWorker(backpackId, backpackType, ownerUuid, ownerName);
+        });
     }
 
     private void ensureBackpackExistsOnWorker(UUID backpackId, String backpackType, UUID ownerUuid, String ownerName) {
@@ -573,6 +591,8 @@ public final class SQLiteBackpackRepository {
         invalidateFor(snapshot);
         queue.save(snapshot.backpackId(), snapshot.storageId(), () -> {
             invalidateFor(snapshot);
+            moduleTickStates.invalidateAlias(snapshot.backpackId());
+            moduleTickStates.invalidateStorage(snapshot.storageId());
             writeBackpack(snapshot);
         }, wait);
     }
@@ -683,6 +703,7 @@ public final class SQLiteBackpackRepository {
         moduleTickEligibility.beforeLinkWrite(requestId, storageId);
         queue.write(() -> {
             moduleTickEligibility.beforeLinkWrite(requestId, storageId);
+            moduleTickStates.invalidateAlias(requestId);
             saveShareMetadataOnlyOnWorker(data);
         });
     }
@@ -742,6 +763,7 @@ public final class SQLiteBackpackRepository {
         moduleTickEligibility.beforeDisconnect(hostId);
         return queue.call(() -> {
             moduleTickEligibility.beforeDisconnect(hostId);
+            moduleTickStates.disconnect(hostId);
             return disconnectAllJoinedBackpacksOnWorker(hostId);
         });
     }
@@ -914,7 +936,13 @@ public final class SQLiteBackpackRepository {
         moduleTickEligibility.beforeModuleUpdate(storageId, changedModuleIds, data.installedSnapshots());
         queue.write(() -> {
             moduleTickEligibility.beforeModuleUpdate(storageId, changedModuleIds, data.installedSnapshots());
-            saveChangedModulesOnWorker(data, changedModuleIds);
+            try {
+                saveChangedModulesOnWorker(data, changedModuleIds);
+                moduleTickStates.updateModules(data, changedModuleIds);
+            } catch (RuntimeException ex) {
+                moduleTickStates.invalidateStorage(storageId);
+                throw ex;
+            }
         });
     }
 
@@ -961,6 +989,7 @@ public final class SQLiteBackpackRepository {
         moduleTickEligibility.beforeModuleReplacement(backpackId, slotToModule, snapshots);
         queue.write(() -> {
             moduleTickEligibility.beforeModuleReplacement(backpackId, slotToModule, snapshots);
+            moduleTickStates.invalidateStorage(backpackId);
             saveModulesOnWorker(backpackId, slotToModule, snapshots, states);
         });
     }
