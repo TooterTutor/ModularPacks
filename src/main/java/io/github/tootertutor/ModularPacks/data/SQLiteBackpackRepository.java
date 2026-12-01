@@ -951,6 +951,34 @@ public final class SQLiteBackpackRepository {
     }
 
     /**
+     * Persists one socket's visual/settings snapshot without replacing its running
+     * state.
+     */
+    public void saveModuleSnapshotAsync(UUID storageId, int socket, UUID moduleId, byte[] bytes) {
+        Map<UUID, byte[]> snapshots = Map.of(moduleId, bytes.clone());
+        Set<UUID> changed = Set.of(moduleId);
+        moduleTickEligibility.beforeModuleUpdate(storageId, changed, snapshots);
+        queue.saveModuleSnapshot(storageId, moduleId, () -> {
+            moduleTickEligibility.beforeModuleUpdate(storageId, changed, snapshots);
+            try (PreparedStatement ps = getConnection().prepareStatement("""
+                    UPDATE backpack_modules SET module_snapshot = ?
+                    WHERE backpack_id = ? AND slot_index = ? AND module_id = ?
+                    """)) {
+                ps.setBytes(1, snapshots.get(moduleId));
+                ps.setString(2, storageId.toString());
+                ps.setInt(3, socket);
+                ps.setString(4, moduleId.toString());
+                if (ps.executeUpdate() != 1)
+                    throw new IllegalStateException("Missing module " + moduleId + " in backpack " + storageId);
+                moduleTickStates.updateSnapshot(storageId, moduleId, snapshots.get(moduleId));
+            } catch (SQLException | RuntimeException ex) {
+                moduleTickStates.invalidateStorage(storageId);
+                throw new IllegalStateException("Failed to save module settings " + moduleId, ex);
+            }
+        });
+    }
+
+    /**
      * Persists changes to existing module rows without rewriting the installed
      * slots.
      */

@@ -128,6 +128,15 @@ public final class BackpackSaveManager {
         });
     }
 
+    /**
+     * A module setting may follow a still-debounced install into the same socket.
+     */
+    public void flushPendingFullSave(Player player, BackpackMenuHolder holder) {
+        PendingSave pending = pendingSaves.get(holder.data().getEffectiveBackpackId());
+        if (pending != null && pending.full)
+            flushSaveNow(player, holder);
+    }
+
     public void flushSaveNow(Player player, BackpackMenuHolder holder) {
         flushSaveNow(player, holder, false);
     }

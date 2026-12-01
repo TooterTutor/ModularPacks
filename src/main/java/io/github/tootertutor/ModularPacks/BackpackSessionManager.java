@@ -47,6 +47,7 @@ public final class BackpackSessionManager {
     // Physical backpack -> viewer IDs. Private backpacks and non-storage screens
     // are exclusive.
     private final Map<UUID, Set<UUID>> viewersByBackpack = new HashMap<>();
+    private final Map<UUID, UUID> sessionStorageOwners = new HashMap<>();
 
     // Effective owner -> live main storage menus, each with its own page and
     // cursor.
@@ -152,7 +153,9 @@ public final class BackpackSessionManager {
     }
 
     public void storageOpened(BackpackMenuHolder holder) {
-        storageViews.computeIfAbsent(holder.data().getEffectiveBackpackId(), id -> new HashSet<>()).add(holder);
+        UUID owner = holder.data().getEffectiveBackpackId();
+        sessionStorageOwners.put(holder.backpackId(), owner);
+        storageViews.computeIfAbsent(owner, id -> new HashSet<>()).add(holder);
     }
 
     public void storageClosed(BackpackMenuHolder holder) {
@@ -207,6 +210,26 @@ public final class BackpackSessionManager {
         if (views.isEmpty())
             storageViews.remove(owner);
         return views;
+    }
+
+    /** Ordinary storage viewers can coexist with a settings-only module edit. */
+    public boolean canChangeModuleSettings(BackpackMenuHolder holder) {
+        UUID owner = holder.data().getEffectiveBackpackId();
+        UUID actor = holder.viewer().getUniqueId();
+        for (var session : sessionStorageOwners.entrySet()) {
+            if (!owner.equals(session.getValue()))
+                continue;
+            UUID id = session.getKey();
+            for (UUID viewer : viewersByBackpack.getOrDefault(id, Set.of())) {
+                if (actor.equals(viewer) || !holdsSession(viewer, id))
+                    continue;
+                Player peer = Bukkit.getPlayer(viewer);
+                if (transitioning(id, viewer) || peer == null
+                        || !(peer.getOpenInventory().getTopInventory().getHolder() instanceof BackpackMenuHolder))
+                    return false;
+            }
+        }
+        return true;
     }
 
     public boolean beginExclusiveAction(BackpackMenuHolder holder) {
@@ -275,8 +298,10 @@ public final class BackpackSessionManager {
 
     private void releaseViewer(UUID backpackId, UUID viewerId) {
         Set<UUID> viewers = viewersByBackpack.get(backpackId);
-        if (viewers != null && viewers.remove(viewerId) && viewers.isEmpty())
+        if (viewers != null && viewers.remove(viewerId) && viewers.isEmpty()) {
             viewersByBackpack.remove(backpackId);
+            sessionStorageOwners.remove(backpackId);
+        }
         ExclusiveAction action = exclusiveActions.get(backpackId);
         if (action != null && action.viewerId().equals(viewerId))
             exclusiveActions.remove(backpackId);

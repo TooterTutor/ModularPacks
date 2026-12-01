@@ -347,6 +347,7 @@ gui:
     sortLocked: "&cSort is locked. Shift + right-click to unlock."
     autocraftBatch: "Autocraft batch amount: {count}"
     noModuleUi: "&cThis module has no configurable UI."
+    moduleSettingsBusy: "&cClose the other backpack settings or module screen first."
     filterMode: "Filter mode changed to: {mode}"
     swapVirtual: "&cThat virtual stack cannot be swapped as one item stack."
     moveVirtual: "&cThat virtual stack cannot be moved into a hotbar or offhand slot at once."

@@ -274,7 +274,8 @@ public final class BackpackMenuRenderer {
         List<String> lore = new ArrayList<>(plugin.lang().lines(player, "gui.navigation.settingsLore"));
 
         lore.add(plugin.lang().text(player, data.placedPublic()
-                ? "gui.settings.placedPublic" : "gui.settings.placedOwnerOnly"));
+                ? "gui.settings.placedPublic"
+                : "gui.settings.placedOwnerOnly"));
 
         if (data.isShared()) {
             if (data.isShareHost()) {
@@ -290,72 +291,83 @@ public final class BackpackMenuRenderer {
     }
 
     private void renderUpgradeSockets(BackpackMenuHolder holder) {
+        for (int socket = 0; socket < holder.upgradeSlots().size(); socket++)
+            renderUpgradeSocket(holder, socket);
+    }
+
+    public void renderUpgradeSocket(BackpackMenuHolder holder, int socketSlotIndex) {
+        if (socketSlotIndex < 0 || socketSlotIndex >= holder.upgradeSlots().size())
+            return;
         Player player = holder.viewer();
         Inventory inv = holder.getInventory();
         Keys keys = plugin.keys();
+        int invSlot = holder.upgradeSlots().get(socketSlotIndex);
 
-        // If this backpack type has 0 upgrade slots, nothing to render.
-        if (holder.type().upgradeSlots() <= 0)
+        UUID moduleId = holder.data().installedModules().get(socketSlotIndex);
+        if (moduleId == null) {
+            List<String> emptyLore = plugin.lang().lines(player, "gui.navigation.emptySocketLore");
+            inv.setItem(invSlot,
+                    namedItemWithPdc(
+                            plugin.cfg().unlockedUpgradeSlotMaterial(),
+                            plugin.lang().text(player, "gui.navigation.emptySocket"),
+                            emptyLore,
+                            plugin.cfg().getGuiItemKey(),
+                            "unlocked-upgrade-slot"));
             return;
+        }
 
-        // holder.upgradeSlots() already contains the bottom-row-centered slots
-        for (int socketSlotIndex = 0; socketSlotIndex < holder.upgradeSlots().size(); socketSlotIndex++) {
-            int invSlot = holder.upgradeSlots().get(socketSlotIndex);
+        // We only have the snapshot here (fallback). Use it as the displayed item.
+        byte[] snap = holder.data().installedSnapshots().get(moduleId);
+        ItemStack display = null;
 
-            UUID moduleId = holder.data().installedModules().get(socketSlotIndex);
-            if (moduleId == null) {
-                List<String> emptyLore = plugin.lang().lines(player, "gui.navigation.emptySocketLore");
-                inv.setItem(invSlot,
-                        namedItemWithPdc(
-                                plugin.cfg().unlockedUpgradeSlotMaterial(),
-                                plugin.lang().text(player, "gui.navigation.emptySocket"),
-                                emptyLore,
-                                plugin.cfg().getGuiItemKey(),
-                                "unlocked-upgrade-slot"));
-                continue;
-            }
+        if (snap != null) {
+            ItemStack[] arr = ItemStackCodec.fromBytes(snap);
+            if (arr.length > 0)
+                display = arr[0];
+        }
 
-            // We only have the snapshot here (fallback). Use it as the displayed item.
-            byte[] snap = holder.data().installedSnapshots().get(moduleId);
-            ItemStack display = null;
+        if (display == null) {
+            display = namedItem(Material.BARRIER, plugin.lang().text(player, "gui.navigation.missingModule"));
+            inv.setItem(invSlot, display);
+            return;
+        }
 
-            if (snap != null) {
-                ItemStack[] arr = ItemStackCodec.fromBytes(snap);
-                if (arr.length > 0)
-                    display = arr[0];
-            }
+        // Ensure it has module_id on it (if snapshot is old)
+        ItemMeta meta = display.getItemMeta();
+        if (meta != null && !meta.getPersistentDataContainer().has(keys.MODULE_ID, PersistentDataType.STRING)) {
+            meta.getPersistentDataContainer().set(keys.MODULE_ID, PersistentDataType.STRING, moduleId.toString());
+            display.setItemMeta(meta);
+        }
 
-            if (display == null) {
-                display = namedItem(Material.BARRIER, plugin.lang().text(player, "gui.navigation.missingModule"));
-                inv.setItem(invSlot, display);
-                continue;
-            }
-
-            // Ensure it has module_id on it (if snapshot is old)
-            ItemMeta meta = display.getItemMeta();
-            if (meta != null && !meta.getPersistentDataContainer().has(keys.MODULE_ID, PersistentDataType.STRING)) {
-                meta.getPersistentDataContainer().set(keys.MODULE_ID, PersistentDataType.STRING, moduleId.toString());
-                display.setItemMeta(meta);
-            }
-
-            // Dynamic visuals for Tank module based on stored state
-            ItemMeta meta2 = display.getItemMeta();
-            if (meta2 != null) {
-                String moduleType = meta2.getPersistentDataContainer().get(keys.MODULE_TYPE, PersistentDataType.STRING);
-                if (TankModuleLogic.isTankModuleType(moduleType)) {
-                    display = TankModuleLogic.applyVisuals(plugin, display, holder.data().moduleStates().get(moduleId));
-                } else if (moduleType != null) {
-                    var def = plugin.cfg().findUpgrade(moduleType);
-                    if (def != null) {
-                        meta2.displayName(
-                                Text.c(Placeholders.expandTextFor(plugin, player, def, display, def.displayName())));
-                        meta2.lore(Text.lore(Placeholders.expandLoreFor(plugin, player, def, display, def.lore())));
-                        display.setItemMeta(meta2);
-                    }
+        // Dynamic visuals for Tank module based on stored state
+        ItemMeta meta2 = display.getItemMeta();
+        if (meta2 != null) {
+            String moduleType = meta2.getPersistentDataContainer().get(keys.MODULE_TYPE, PersistentDataType.STRING);
+            if (TankModuleLogic.isTankModuleType(moduleType)) {
+                display = TankModuleLogic.applyVisuals(plugin, display, holder.data().moduleStates().get(moduleId));
+            } else if (moduleType != null) {
+                var def = plugin.cfg().findUpgrade(moduleType);
+                if (def != null) {
+                    meta2.displayName(
+                            Text.c(Placeholders.expandTextFor(plugin, player, def, display, def.displayName())));
+                    meta2.lore(Text.lore(Placeholders.expandLoreFor(plugin, player, def, display, def.lore())));
+                    display.setItemMeta(meta2);
                 }
             }
+        }
 
-            inv.setItem(invSlot, display);
+        inv.setItem(invSlot, display);
+    }
+
+    /** Update one module icon for the actor and all views of this storage owner. */
+    public void refreshSharedModule(BackpackMenuHolder holder, int socket, UUID moduleId, byte[] snapshot) {
+        holder.data().installedSnapshots().put(moduleId, snapshot);
+        renderUpgradeSocket(holder, socket);
+        for (BackpackMenuHolder peer : plugin.sessions().storagePeers(holder)) {
+            if (peer.accessRevoked() || !moduleId.equals(peer.data().installedModules().get(socket)))
+                continue;
+            peer.data().installedSnapshots().put(moduleId, snapshot.clone());
+            renderUpgradeSocket(peer, socket);
         }
     }
 

@@ -44,7 +44,7 @@ final class SQLiteWorkQueue {
         return before == state.get() && !worker.isShutdown() ? result : null;
     }
 
-    private record SaveKey(UUID backpackId, UUID storageId, boolean contentsOnly) {
+    private record SaveKey(UUID backpackId, UUID storageId, boolean contentsOnly, UUID moduleId) {
     }
 
     SQLiteWorkQueue(Logger logger) {
@@ -72,7 +72,14 @@ final class SQLiteWorkQueue {
     }
 
     void save(UUID backpackId, UUID storageId, Runnable action, boolean wait, boolean contentsOnly) {
-        SaveKey key = new SaveKey(backpackId, storageId, contentsOnly);
+        save(new SaveKey(backpackId, storageId, contentsOnly, null), action, wait);
+    }
+
+    void saveModuleSnapshot(UUID storageId, UUID moduleId, Runnable action) {
+        save(new SaveKey(storageId, storageId, false, moduleId), action, false);
+    }
+
+    private void save(SaveKey key, Runnable action, boolean wait) {
         FutureTask<Void> task = trackedTask(() -> {
             boolean first = uncommitted.isEmpty();
             uncommitted.remove(key);

@@ -64,15 +64,20 @@ public final class ModuleSocketHandler {
             player.sendMessage(Text.c(plugin.lang().text(player, "gui.settings.ownerOnly")));
             return;
         }
+        ItemStack clicked = e.getCurrentItem();
+        ItemStack cursor = e.getCursor();
+        ClickType click = e.getClick();
+
+        if (ItemStacks.isAir(cursor) && isModuleItem(clicked)
+                && handleModuleSetting(player, holder, invSlot, clicked, click)) {
+            return;
+        }
+
         if (!plugin.sessions().beginExclusiveAction(holder)) {
             player.sendMessage(Text.c(plugin.lang().get(player, "gui.sharing.storageBusy",
                     "&cClose the other linked backpack views before changing settings or upgrades.")));
             return;
         }
-
-        ItemStack clicked = e.getCurrentItem();
-        ItemStack cursor = e.getCursor();
-        ClickType click = e.getClick();
 
         // Cursor has an item
         if (ItemStacks.isNotAir(cursor)) {
@@ -113,26 +118,6 @@ public final class ModuleSocketHandler {
             return;
         }
 
-        // TOGGLE (Shift+Left)
-        if (click == ClickType.SHIFT_LEFT) {
-            String type = getModuleType(clicked);
-            var def = type == null ? null : plugin.cfg().findUpgrade(type);
-            if (def == null || !def.toggleable()) {
-                return;
-            }
-
-            ItemStack updated = toggleModule(holder, clicked);
-            if (updated != null) {
-                e.setCurrentItem(updated);
-                updateModuleSnapshot(holder, updated);
-            }
-            saveManager.scheduleSave(player, holder);
-            renderer.saveVisibleStorageToData(holder);
-            renderer.render(holder);
-            refreshBackpackItemsFor(player, holder);
-            return;
-        }
-
         // MODULE ACTIONS (Tank: +1/-1 levels)
         if (isTankModule(clicked)) {
             if (click == ClickType.RIGHT) {
@@ -153,23 +138,6 @@ public final class ModuleSocketHandler {
             return;
         }
 
-        // SECONDARY ACTION (Feeding: cycle behavior settings)
-        if (click == ClickType.RIGHT && isFeedingModule(clicked)) {
-            String type = getModuleType(clicked);
-            var def = plugin.cfg().findUpgrade(type);
-            if (def == null || !def.secondaryAction())
-                return;
-
-            if (cycleFeedingSettings(clicked)) {
-                refreshModuleVisuals(holder, clicked);
-                updateModuleSnapshot(holder, clicked);
-                saveManager.scheduleSave(player, holder);
-                renderer.saveVisibleStorageToData(holder);
-                renderer.render(holder);
-            }
-            return;
-        }
-
         // SECONDARY ACTION (Quiver: exact projectile selection)
         if (click == ClickType.RIGHT && isQuiverModule(clicked)) {
             String type = getModuleType(clicked);
@@ -180,57 +148,6 @@ public final class ModuleSocketHandler {
 
             saveManager.flushSaveNow(player, holder, true);
             plugin.quiver().openSelection(player, holder.backpackId(), holder.type().id(), moduleId);
-            return;
-        }
-
-        // SECONDARY ACTION (Jukebox: cycle playback mode)
-        if (click == ClickType.RIGHT && isJukeboxModule(clicked)) {
-            String type = getModuleType(clicked);
-            var def = plugin.cfg().findUpgrade(type);
-            if (def == null || !def.secondaryAction())
-                return;
-
-            if (cycleJukeboxMode(clicked)) {
-                refreshModuleVisuals(holder, clicked);
-                updateModuleSnapshot(holder, clicked);
-                saveManager.scheduleSave(player, holder);
-                renderer.saveVisibleStorageToData(holder);
-                renderer.render(holder);
-            }
-            return;
-        }
-
-        // SECONDARY ACTION (Pump: cycle transfer direction)
-        if (click == ClickType.RIGHT && isPumpModule(clicked)) {
-            String type = getModuleType(clicked);
-            var def = plugin.cfg().findUpgrade(type);
-            if (def == null || !def.secondaryAction())
-                return;
-
-            if (cyclePumpMode(clicked, type)) {
-                refreshModuleVisuals(holder, clicked);
-                updateModuleSnapshot(holder, clicked);
-                saveManager.scheduleSave(player, holder);
-                renderer.saveVisibleStorageToData(holder);
-                renderer.render(holder);
-            }
-            return;
-        }
-
-        // SECONDARY ACTION (ExpPump: toggle XP->Mending behavior)
-        if (click == ClickType.RIGHT && isExpPumpModule(clicked)) {
-            String type = getModuleType(clicked);
-            var def = plugin.cfg().findUpgrade(type);
-            if (def == null || !def.secondaryAction())
-                return;
-
-            if (toggleExpPumpMending(clicked)) {
-                refreshModuleVisuals(holder, clicked);
-                updateModuleSnapshot(holder, clicked);
-                saveManager.scheduleSave(player, holder);
-                renderer.saveVisibleStorageToData(holder);
-                renderer.render(holder);
-            }
             return;
         }
 
@@ -271,6 +188,67 @@ public final class ModuleSocketHandler {
                 openModuleScreen(player, holder, clicked);
             }
         }
+    }
+
+    /** Handles settings-only gestures without taking the shared storage lock. */
+    private boolean handleModuleSetting(Player player, BackpackMenuHolder holder, int invSlot, ItemStack clicked,
+            ClickType click) {
+        boolean toggle = click == ClickType.SHIFT_LEFT;
+        String type = getModuleType(clicked);
+        if (!toggle && (click != ClickType.RIGHT || !(isFeedingModule(clicked) || isJukeboxModule(clicked)
+                || isPumpModule(clicked) || isExpPumpModule(clicked)))) {
+            return false;
+        }
+
+        var def = type == null ? null : plugin.cfg().findUpgrade(type);
+        if (def == null || (toggle ? !def.toggleable() : !def.secondaryAction()))
+            return true;
+
+        int socket = holder.upgradeSlots().indexOf(invSlot);
+        UUID moduleId = holder.data().installedModules().get(socket);
+        if (moduleId == null || !moduleId.equals(readModuleId(clicked)))
+            return true;
+
+        if (!plugin.sessions().canChangeModuleSettings(holder)) {
+            player.sendMessage(Text.c(plugin.lang().text(player, "gui.feedback.moduleSettingsBusy")));
+            return true;
+        }
+
+        byte[] current = holder.data().installedSnapshots().get(moduleId);
+        ItemStack[] snapshot = current == null ? null : ItemStackCodec.fromBytes(current);
+        if (snapshot == null || snapshot.length == 0 || !type.equalsIgnoreCase(getModuleType(snapshot[0])))
+            return true;
+        ItemStack updated = snapshot[0];
+        UUID snapshotId = readModuleId(updated);
+        if (snapshotId != null && !moduleId.equals(snapshotId))
+            return true;
+        if (snapshotId == null) {
+            ItemMeta meta = updated.getItemMeta();
+            meta.getPersistentDataContainer().set(plugin.keys().MODULE_ID, PersistentDataType.STRING,
+                    moduleId.toString());
+            updated.setItemMeta(meta);
+        }
+
+        if (toggle) {
+            updated = toggleModule(holder, updated);
+            if (updated == null)
+                return true;
+        } else {
+            boolean changed = isFeedingModule(updated) ? cycleFeedingSettings(updated)
+                    : isJukeboxModule(updated) ? cycleJukeboxMode(updated)
+                            : isPumpModule(updated) ? cyclePumpMode(updated, type)
+                                    : isExpPumpModule(updated) && toggleExpPumpMending(updated);
+            if (!changed)
+                return true;
+            refreshModuleVisuals(holder, updated);
+        }
+
+        saveManager.flushPendingFullSave(player, holder);
+        byte[] encoded = ItemStackCodec.toBytes(new ItemStack[] { updated });
+        plugin.repo().saveModuleSnapshotAsync(holder.data().getEffectiveBackpackId(), socket, moduleId, encoded);
+        renderer.refreshSharedModule(holder, socket, moduleId, encoded);
+        refreshBackpackItemsFor(player, holder);
+        return true;
     }
 
     public void refreshBackpackItemsFor(Player player, BackpackMenuHolder holder) {

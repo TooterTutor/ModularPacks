@@ -81,6 +81,15 @@ final class ModuleTickStateCache {
             storages.remove(owner);
     }
 
+    synchronized void updateSnapshot(UUID owner, UUID moduleId, byte[] snapshot) {
+        Storage storage = storages.get(owner);
+        if (storage == null || !storage.slots().containsValue(moduleId))
+            return;
+        putBlob(storage.snapshots(), moduleId, snapshot);
+        if (!fits(storage.snapshots(), storage.states()))
+            storages.remove(owner);
+    }
+
     synchronized void invalidateStorage(UUID storageId) {
         storages.remove(storageId);
     }
