@@ -5,6 +5,7 @@ import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
+import java.util.Locale;
 import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
@@ -31,6 +32,7 @@ import io.github.tootertutor.ModularPacks.config.BackpackTypeDef;
 import io.github.tootertutor.ModularPacks.config.ScreenType;
 import io.github.tootertutor.ModularPacks.data.BackpackData;
 import io.github.tootertutor.ModularPacks.data.ItemStackCodec;
+import io.github.tootertutor.ModularPacks.data.ModuleTickEligibilityCache.TickWork;
 import io.github.tootertutor.ModularPacks.gui.BackpackMenuHolder;
 import io.github.tootertutor.ModularPacks.gui.ModuleScreenHolder;
 import io.github.tootertutor.ModularPacks.gui.ScreenRouter;
@@ -239,9 +241,29 @@ public final class ModuleEngineService {
         if (typeDef == null)
             return;
 
-        BackpackData data = plugin.repo().loadModuleTickData(backpackId, backpackType);
+        var repo = plugin.repo();
+        var eligibility = repo.moduleTickEligibility();
+        boolean carried = player != null;
+        TickWork work = eligibility.find(backpackId);
+        if (work != null && work.canSkip(carried)) {
+            if (carried)
+                jukeboxEngine.stopIfPlayingFromBackpack(player, backpackId);
+            return;
+        }
 
+        long observedRevision = work == null ? eligibility.revision() : 0;
+        BackpackData data = repo.loadModuleTickData(backpackId, backpackType);
         Function<UUID, ItemStack> snapshots = moduleId -> resolveModuleSnapshotItem(data, moduleId);
+
+        if (work == null) {
+            work = classifyTickWork(data, snapshots);
+            eligibility.remember(data, work, observedRevision);
+            if (work.canSkip(carried)) {
+                if (carried)
+                    jukeboxEngine.stopIfPlayingFromBackpack(player, backpackId);
+                return;
+            }
+        }
 
         UUID storageId = data.shareHostId() == null ? backpackId : data.shareHostId();
         boolean allowContentsMutations = openBackpackIds == null
@@ -1115,6 +1137,51 @@ public final class ModuleEngineService {
 
         // setItem() sends slot updates; avoid updateInventory() here (engine runs
         // often)
+    }
+
+    private TickWork classifyTickWork(BackpackData data, Function<UUID, ItemStack> snapshots) {
+        TickWork work = TickWork.NONE;
+        for (UUID moduleId : data.installedModules().values()) {
+            ItemStack snapshot = snapshots.apply(moduleId);
+            if (snapshot == null || !snapshot.hasItemMeta())
+                continue;
+
+            var meta = snapshot.getItemMeta();
+            if (meta == null)
+                continue;
+            var pdc = meta.getPersistentDataContainer();
+            String moduleType = pdc.get(plugin.keys().MODULE_TYPE, PersistentDataType.STRING);
+            if (moduleType == null)
+                continue;
+
+            var def = plugin.cfg().findUpgrade(moduleType);
+            if (def == null || !def.enabled())
+                continue;
+            if (def.toggleable()) {
+                Byte enabled = pdc.get(plugin.keys().MODULE_ENABLED, PersistentDataType.BYTE);
+                if (enabled != null && enabled == 0)
+                    continue;
+            }
+
+            TickWork candidate = tickWorkFor(moduleType, def.screenType());
+            if (candidate == TickWork.PLACED_OR_CARRIED)
+                return candidate;
+            if (candidate == TickWork.CARRIED_ONLY)
+                work = candidate;
+        }
+        return work;
+    }
+
+    // Keep this aligned with the periodic engines in tickBackpack.
+    static TickWork tickWorkFor(String moduleType, ScreenType screen) {
+        if (screen == ScreenType.SMELTING || screen == ScreenType.BLASTING || screen == ScreenType.SMOKING)
+            return TickWork.PLACED_OR_CARRIED;
+
+        return switch (moduleType.toLowerCase(Locale.ROOT)) {
+            case "magnet", "autocrafting" -> TickWork.PLACED_OR_CARRIED;
+            case "feeding", "restock", "pump", "exppump", "jukebox" -> TickWork.CARRIED_ONLY;
+            default -> TickWork.NONE;
+        };
     }
 
     private UUID findInstalledModuleId(BackpackData data, Function<UUID, ItemStack> snapshots,

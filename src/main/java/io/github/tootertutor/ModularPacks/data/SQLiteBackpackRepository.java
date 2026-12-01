@@ -25,6 +25,7 @@ public final class SQLiteBackpackRepository {
     private final Logger logger;
     private final Function<BackpackData, byte[]> encodeContents;
     private final SQLiteWorkQueue queue;
+    private final ModuleTickEligibilityCache moduleTickEligibility = new ModuleTickEligibilityCache();
     private Connection connection;
 
     public SQLiteBackpackRepository(ModularPacksPlugin plugin) {
@@ -44,6 +45,7 @@ public final class SQLiteBackpackRepository {
     }
 
     private void initOnWorker() {
+        moduleTickEligibility.clear();
         try {
             String url = "jdbc:sqlite:" + databaseFile.getAbsolutePath();
 
@@ -146,8 +148,13 @@ public final class SQLiteBackpackRepository {
         }
     }
 
+    public ModuleTickEligibilityCache moduleTickEligibility() {
+        return moduleTickEligibility;
+    }
+
     public void close() {
         queue.close(this::closeOnWorker);
+        moduleTickEligibility.clear();
     }
 
     private void closeOnWorker() {
@@ -563,7 +570,16 @@ public final class SQLiteBackpackRepository {
                 copyBytes(encodeContents.apply(data)), data.sortLocked(), data.isShared(), data.sharePassword(),
                 data.backpackName(), Map.copyOf(data.installedModules()), copyBlobs(data.installedSnapshots()),
                 copyBlobs(data.moduleStates()));
-        queue.save(snapshot.backpackId(), snapshot.storageId(), () -> writeBackpack(snapshot), wait);
+        invalidateFor(snapshot);
+        queue.save(snapshot.backpackId(), snapshot.storageId(), () -> {
+            invalidateFor(snapshot);
+            writeBackpack(snapshot);
+        }, wait);
+    }
+
+    private void invalidateFor(SaveSnapshot snapshot) {
+        moduleTickEligibility.beforeFullWrite(snapshot.backpackId(), snapshot.storageId(), snapshot.modules(),
+                snapshot.snapshots());
     }
 
     private record SaveSnapshot(UUID backpackId, UUID storageId, String type, byte[] contents, boolean sortLocked,
@@ -662,7 +678,13 @@ public final class SQLiteBackpackRepository {
     }
 
     public void saveShareMetadataOnly(BackpackData data) {
-        queue.write(() -> saveShareMetadataOnlyOnWorker(data));
+        UUID requestId = data.backpackId();
+        UUID storageId = data.getEffectiveBackpackId();
+        moduleTickEligibility.beforeLinkWrite(requestId, storageId);
+        queue.write(() -> {
+            moduleTickEligibility.beforeLinkWrite(requestId, storageId);
+            saveShareMetadataOnlyOnWorker(data);
+        });
     }
 
     private void saveShareMetadataOnlyOnWorker(BackpackData data) {
@@ -715,7 +737,13 @@ public final class SQLiteBackpackRepository {
      * Called when a host backpack goes back to private mode.
      */
     public java.util.List<UUID> disconnectAllJoinedBackpacks(UUID hostId) {
-        return queue.call(() -> disconnectAllJoinedBackpacksOnWorker(hostId));
+        if (hostId == null)
+            return List.of();
+        moduleTickEligibility.beforeDisconnect(hostId);
+        return queue.call(() -> {
+            moduleTickEligibility.beforeDisconnect(hostId);
+            return disconnectAllJoinedBackpacksOnWorker(hostId);
+        });
     }
 
     private java.util.List<UUID> disconnectAllJoinedBackpacksOnWorker(UUID hostId) {
@@ -879,7 +907,15 @@ public final class SQLiteBackpackRepository {
      * slots.
      */
     public void saveChangedModules(BackpackData data, Set<UUID> changedModuleIds) {
-        queue.write(() -> saveChangedModulesOnWorker(data, changedModuleIds));
+        if (changedModuleIds.isEmpty())
+            return;
+
+        UUID storageId = data.getEffectiveBackpackId();
+        moduleTickEligibility.beforeModuleUpdate(storageId, changedModuleIds, data.installedSnapshots());
+        queue.write(() -> {
+            moduleTickEligibility.beforeModuleUpdate(storageId, changedModuleIds, data.installedSnapshots());
+            saveChangedModulesOnWorker(data, changedModuleIds);
+        });
     }
 
     private void saveChangedModulesOnWorker(BackpackData data, Set<UUID> changedModuleIds) {
@@ -922,7 +958,11 @@ public final class SQLiteBackpackRepository {
 
     public void saveModules(UUID backpackId, Map<Integer, UUID> slotToModule, Map<UUID, byte[]> snapshots,
             Map<UUID, byte[]> states) {
-        queue.write(() -> saveModulesOnWorker(backpackId, slotToModule, snapshots, states));
+        moduleTickEligibility.beforeModuleReplacement(backpackId, slotToModule, snapshots);
+        queue.write(() -> {
+            moduleTickEligibility.beforeModuleReplacement(backpackId, slotToModule, snapshots);
+            saveModulesOnWorker(backpackId, slotToModule, snapshots, states);
+        });
     }
 
     private void saveModulesOnWorker(UUID backpackId, Map<Integer, UUID> slotToModule, Map<UUID, byte[]> snapshots,

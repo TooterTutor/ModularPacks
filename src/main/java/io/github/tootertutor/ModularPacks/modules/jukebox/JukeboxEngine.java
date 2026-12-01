@@ -51,6 +51,14 @@ public final class JukeboxEngine {
         }
     }
 
+    /** Stops a track if the source no longer has tickable modules. */
+    public void stopIfPlayingFromBackpack(Player player, UUID backpackId) {
+        JukeboxPlayback active = jukeboxByPlayer.get(player.getUniqueId());
+        if (active != null && active.backpackId().equals(backpackId)) {
+            stopJukebox(player);
+        }
+    }
+
     public void cleanupOfflinePlayers() {
         jukeboxByPlayer.entrySet().removeIf(e -> Bukkit.getPlayer(e.getKey()) == null);
     }
@@ -74,9 +82,7 @@ public final class JukeboxEngine {
 
         if (moduleId == null) {
             // Disabled or not installed: stop if this backpack was active.
-            if (current != null && current.backpackId().equals(backpackId)) {
-                stopJukebox(player);
-            }
+            stopIfPlayingFromBackpack(player, backpackId);
             return;
         }
 

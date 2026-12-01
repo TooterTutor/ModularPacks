@@ -121,6 +121,9 @@ public final class ConfigManager {
     }
 
     public void reload() {
+        if (plugin.repo() != null)
+            plugin.repo().moduleTickEligibility().clear();
+
         plugin.reloadConfig();
         FileConfiguration cfg = plugin.getConfig();
         YamlConfiguration backpacksCfg = loadDataFolderYaml("backpacks.yml");
