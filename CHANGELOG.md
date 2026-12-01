@@ -3,6 +3,41 @@
 **Release Date:** 2026-01-26
 
 
+# ModularPacks 2.8.0
+
+**Release Date:** 2026-11-30
+
+## Changes since 2.7.9
+
+### Features & Improvements
+- Added shared backpack views and placed access controls (b01726f)
+- Adding per-slot menu refreshing (9847e7a)
+
+### Bug Fixes
+- Fixed virtual furnace menus binding to world blocks (1c29c06)
+
+### Refactoring & Code Quality
+- Moved backpack save compression off the main thread (8f08831)
+
+### All Commits
+- Bump version (f9fdf87)
+- Allowed shared module use with owner overrides (833e3b4)
+- Allowed module toggles while others browse (698e579)
+- Allowed owners to change access while guests browse (f1b9512)
+- Added shared backpack views and placed access controls (b01726f)
+- Rotated shared pumps across linked players (916a18e)
+- Ran shared Autocrafting once per host (d3e2c39)
+- Cached committed module state for active backpacks (3465aa6)
+- Cached module tick eligibility (edb80f7)
+- Fixed virtual furnace menus binding to world blocks (1c29c06)
+- Skipped inactive placements and deduplicated shared furnace ticks (9941195)
+- Queued debounced backpack saves on a SQLite worker (1d298fa)
+- Moved backpack save compression off the main thread (8f08831)
+- Deffered backpack storage encoding until save (12926c9)
+- Adding per-slot menu refreshing (9847e7a)
+---
+
+
 # ModularPacks 2.7.9
 
 **Release Date:** 2026-11-22
