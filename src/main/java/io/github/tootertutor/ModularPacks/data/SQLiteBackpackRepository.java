@@ -84,6 +84,7 @@ public final class SQLiteBackpackRepository {
                 migrateColumn(st, "backpacks", "updated_at", "INTEGER");
                 migrateColumn(st, "backpacks", "is_shared", "BOOLEAN DEFAULT 0");
                 migrateColumn(st, "backpacks", "placed_public", "BOOLEAN NOT NULL DEFAULT 1");
+                migrateColumn(st, "backpacks", "module_access_owner", "TEXT");
                 migrateColumn(st, "backpacks", "share_password", "TEXT");
                 migrateColumn(st, "backpacks", "share_host_id", "TEXT");
                 migrateColumn(st, "backpacks", "sort_locked", "BOOLEAN DEFAULT 0");
@@ -240,13 +241,15 @@ public final class SQLiteBackpackRepository {
 
             // Load contents from effective backpack ID
             try (PreparedStatement ps = getConnection().prepareStatement(
-                    "SELECT backpack_type, contents, sort_locked, backpack_name FROM backpacks WHERE backpack_id = ?")) {
+                    "SELECT backpack_type, contents, sort_locked, backpack_name, module_access_owner FROM backpacks WHERE backpack_id = ?")) {
                 ps.setString(1, effectiveId.toString());
                 try (ResultSet rs = ps.executeQuery()) {
                     if (rs.next()) {
                         data.backpackType(rs.getString("backpack_type"));
                         data.contentsBytes(rs.getBytes("contents"));
                         data.sortLocked(rs.getBoolean("sort_locked"));
+                        String moduleOwner = rs.getString("module_access_owner");
+                        data.moduleAccessOwner(moduleOwner == null ? null : UUID.fromString(moduleOwner));
                         String name = rs.getString("backpack_name");
                         if (name != null)
                             data.backpackName(name);
@@ -710,6 +713,42 @@ public final class SQLiteBackpackRepository {
                     throw new IllegalStateException("Missing backpack " + backpackId);
             } catch (SQLException ex) {
                 throw new IllegalStateException("Could not save placed access for backpack " + backpackId, ex);
+            }
+        });
+    }
+
+    public void saveBackpackName(UUID storageId, String name) {
+        saveMenuSetting(storageId, "UPDATE backpacks SET backpack_name = ? WHERE backpack_id = ?", name);
+    }
+
+    public void saveSortLock(UUID storageId, boolean locked) {
+        saveMenuSetting(storageId, "UPDATE backpacks SET sort_locked = ? WHERE backpack_id = ?", locked);
+    }
+
+    private void saveMenuSetting(UUID storageId, String sql, Object value) {
+        queue.write(() -> {
+            try (PreparedStatement ps = getConnection().prepareStatement(sql)) {
+                ps.setObject(1, value);
+                ps.setString(2, storageId.toString());
+                if (ps.executeUpdate() != 1)
+                    throw new IllegalStateException("Missing storage backpack " + storageId);
+                moduleTickStates.invalidateStorage(storageId);
+            } catch (SQLException ex) {
+                throw new IllegalStateException("Could not save settings for backpack " + storageId, ex);
+            }
+        });
+    }
+
+    public void saveModuleAccess(UUID backpackId, UUID owner) {
+        queue.write(() -> {
+            try (PreparedStatement ps = getConnection().prepareStatement(
+                    "UPDATE backpacks SET module_access_owner = ? WHERE backpack_id = ? AND share_host_id IS NULL")) {
+                ps.setString(1, owner == null ? null : owner.toString());
+                ps.setString(2, backpackId.toString());
+                if (ps.executeUpdate() != 1)
+                    throw new IllegalStateException("Missing module policy owner backpack " + backpackId);
+            } catch (SQLException ex) {
+                throw new IllegalStateException("Could not save module access for backpack " + backpackId, ex);
             }
         });
     }

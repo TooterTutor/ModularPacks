@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Comparator;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 
 import org.bukkit.entity.Player;
@@ -141,7 +142,8 @@ public final class QuiverSourceResolver {
             return false;
         }
         data.moduleStates().put(moduleId, selectionCodec.encode(selection));
-        plugin.repo().saveBackpack(data);
+        plugin.repo().saveChangedModules(data, Set.of(moduleId));
+        plugin.sessions().moduleSaved(data, moduleId);
         plugin.sessions().refreshLinkedBackpacksThrottled(backpackId, data);
         return true;
     }

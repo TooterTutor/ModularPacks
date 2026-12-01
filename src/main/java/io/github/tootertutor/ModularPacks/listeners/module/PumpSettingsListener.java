@@ -1,6 +1,7 @@
 package io.github.tootertutor.ModularPacks.listeners.module;
 
 import java.util.List;
+import java.util.Set;
 
 import org.bukkit.Bukkit;
 import org.bukkit.Material;
@@ -360,7 +361,8 @@ public final class PumpSettingsListener implements Listener {
 
         data.installedSnapshots().put(holder.moduleId(),
                 ItemStackCodec.toBytes(new ItemStack[] { moduleItem.clone() }));
-        plugin.repo().saveBackpack(data);
+        plugin.repo().saveChangedModules(data, Set.of(holder.moduleId()));
+        plugin.sessions().moduleSaved(data, holder.moduleId());
         plugin.sessions().refreshLinkedBackpacksThrottled(holder.backpackId(), data);
     }
 

@@ -10,6 +10,7 @@ import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryType;
+import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
 import org.bukkit.persistence.PersistentDataType;
@@ -44,8 +45,8 @@ public final class BackpackSessionManager {
     private final ModularPacksPlugin plugin;
     private final BackpackItems backpackItems;
 
-    // Physical backpack -> viewer IDs. Private backpacks and non-storage screens
-    // are exclusive.
+    // Physical backpack -> viewer IDs. Private backpacks and structural settings
+    // remain exclusive.
     private final Map<UUID, Set<UUID>> viewersByBackpack = new HashMap<>();
     private final Map<UUID, UUID> sessionStorageOwners = new HashMap<>();
 
@@ -55,6 +56,140 @@ public final class BackpackSessionManager {
     private final Map<UUID, ExclusiveAction> exclusiveActions = new HashMap<>();
 
     private record ExclusiveAction(UUID viewerId, int untilTick) {
+    }
+
+    private record ModuleKey(UUID host, UUID module) {
+    }
+
+    private record ModuleEditor(BackpackMenuHolder source, Inventory inventory) {
+        boolean active() {
+            return source.viewer().isOnline()
+                    && source.viewer().getOpenInventory().getTopInventory() == inventory;
+        }
+    }
+
+    private final Map<ModuleKey, ModuleEditor> moduleEditors = new HashMap<>();
+
+    public boolean mayUseModules(BackpackMenuHolder source) {
+        Player player = source.viewer();
+        if (source.accessRevoked())
+            return false;
+        UUID owner = source.data().moduleAccessOwner();
+        if (owner != null && !owner.equals(player.getUniqueId()))
+            return false;
+        if (!source.isPlacedContext())
+            return true;
+        var placed = plugin.placedBackpacks().getAt(source.placedLocation());
+        return placed != null && source.backpackId().equals(placed.backpackId())
+                && (source.data().placedPublic() || placed.isOwnedBy(player.getUniqueId()));
+    }
+
+    private ModuleKey moduleKey(BackpackMenuHolder source, UUID module) {
+        return new ModuleKey(source.data().getEffectiveBackpackId(), module);
+    }
+
+    public boolean moduleInUse(BackpackMenuHolder source, UUID module) {
+        var key = moduleKey(source, module);
+        var editor = moduleEditors.get(key);
+        if (editor == null)
+            return false;
+        if (editor.active())
+            return true;
+        moduleEditors.remove(key);
+        return false;
+    }
+
+    /**
+     * Run outside inventory events. Close saves the editor's inputs before
+     * returning.
+     */
+    public void closeModuleEditor(BackpackMenuHolder source, UUID module) {
+        closeModuleEditor(moduleKey(source, module));
+    }
+
+    private void closeModuleEditor(ModuleKey key) {
+        var editor = moduleEditors.get(key);
+        if (editor != null && editor.active())
+            editor.source().viewer().closeInventory(InventoryCloseEvent.Reason.PLUGIN);
+        moduleEditors.remove(key, editor);
+    }
+
+    public void openModuleEditor(BackpackMenuHolder source, UUID module, Runnable open) {
+        Bukkit.getScheduler().runTask(plugin, () -> {
+            Player player = source.viewer();
+            if (!player.isOnline() || player.getOpenInventory().getTopInventory().getHolder() != source
+                    || !mayUseModules(source) || !source.data().installedModules().containsValue(module))
+                return;
+            var key = moduleKey(source, module);
+            if (moduleInUse(source, module)) {
+                // The host owner can take over from a guest who will not close it.
+                if (source.data().shareHostId() != null || !source.canConfigure(player, plugin.placedBackpacks())) {
+                    player.sendMessage(Text.c(plugin.lang().text(player, "gui.feedback.moduleInUse")));
+                    return;
+                }
+                closeModuleEditor(key);
+            }
+            Inventory from = player.getOpenInventory().getTopInventory();
+            open.run();
+            Inventory opened = player.getOpenInventory().getTopInventory();
+            if (opened != from && isViewerStillInSession(player.getUniqueId(), source.backpackId())) {
+                moduleEditors.put(key, new ModuleEditor(source, opened));
+            }
+        });
+    }
+
+    /**
+     * Apply an owner-only override to the live sharing group and close affected
+     * editors.
+     */
+    public void moduleAccessChanged(BackpackMenuHolder source, UUID owner) {
+        UUID host = source.data().getEffectiveBackpackId();
+        source.data().moduleAccessOwner(owner);
+        for (BackpackMenuHolder peer : activeStorageViews(host))
+            peer.data().moduleAccessOwner(owner);
+        for (var entry : Map.copyOf(moduleEditors).entrySet()) {
+            if (!host.equals(entry.getKey().host()))
+                continue;
+            var editor = entry.getValue();
+            editor.source().data().moduleAccessOwner(owner);
+            if (owner != null && !owner.equals(editor.source().viewer().getUniqueId()))
+                closeModuleEditor(entry.getKey());
+        }
+    }
+
+    /**
+     * Publish committed edits without replacing a peer's live storage or placement
+     * metadata.
+     */
+    public void moduleSaved(BackpackData data, UUID module) {
+        for (BackpackMenuHolder view : activeStorageViews(data.getEffectiveBackpackId())) {
+            if (view.accessRevoked())
+                continue;
+            copyModule(data.moduleStates(), view.data().moduleStates(), module);
+            copyModule(data.installedSnapshots(), view.data().installedSnapshots(), module);
+            view.data().installedModules().forEach((socket, id) -> {
+                if (module.equals(id))
+                    plugin.getBackpackMenuRenderer().renderUpgradeSocket(view, socket);
+            });
+        }
+    }
+
+    private static void copyModule(Map<UUID, byte[]> from, Map<UUID, byte[]> to, UUID module) {
+        byte[] state = from.get(module);
+        if (state == null)
+            to.remove(module);
+        else
+            to.put(module, state);
+    }
+
+    public void socketsChanged(BackpackMenuHolder source, int socket) {
+        plugin.getBackpackMenuRenderer().renderUpgradeSocket(source, socket);
+        for (BackpackMenuHolder peer : storagePeers(source)) {
+            if (peer.accessRevoked())
+                continue;
+            peer.data().replaceModulesFrom(source.data());
+            plugin.getBackpackMenuRenderer().renderUpgradeSocket(peer, socket);
+        }
     }
 
     // backpackId -> last refresh tick
@@ -104,8 +239,8 @@ public final class BackpackSessionManager {
 
     /**
      * Admits parallel storage menus for linked or publicly accessible placed
-     * backpacks. Other related
-     * screens remain exclusive, and admin overrides still close the group.
+     * backpacks. An active module editor can coexist with storage, while
+     * structural settings and admin overrides still control the entire group.
      */
     public boolean tryLock(Player viewer, UUID backpackId, boolean adminOverride) {
         if (viewer == null || backpackId == null)
@@ -125,10 +260,14 @@ public final class BackpackSessionManager {
                     if (other.equals(viewerId) || !holdsSession(other, id))
                         continue;
                     Player player = Bukkit.getPlayer(other);
-                    if (transitioning(id, other) || player == null || !(player.getOpenInventory().getTopInventory()
-                            .getHolder() instanceof BackpackMenuHolder menu) || !menu.backpackId().equals(id)
-                            || (!menu.data().isShared() && menu.data().shareHostId() == null
-                                    && !(menu.isPlacedContext() && menu.data().placedPublic())))
+                    if (isParallelModuleEditor(id, other))
+                        continue;
+                    if (transitioning(id, other) || player == null)
+                        return false;
+                    var top = player.getOpenInventory().getTopInventory().getHolder();
+                    var menu = top instanceof BackpackMenuHolder storage ? storage
+                            : top instanceof SettingsMenuHolder settings ? settings.backpackMenuHolder() : null;
+                    if (menu == null || !menu.backpackId().equals(id) || !permitsParallelViews(menu))
                         return false;
                 }
             }
@@ -136,6 +275,22 @@ public final class BackpackSessionManager {
 
         viewersByBackpack.computeIfAbsent(backpackId, id -> new HashSet<>()).add(viewerId);
         return true;
+    }
+
+    private boolean isParallelModuleEditor(UUID physicalId, UUID viewer) {
+        for (ModuleEditor editor : moduleEditors.values()) {
+            var source = editor.source();
+            if (source.backpackId().equals(physicalId) && source.viewer().getUniqueId().equals(viewer)
+                    && editor.active()) {
+                return permitsParallelViews(source);
+            }
+        }
+        return false;
+    }
+
+    private boolean permitsParallelViews(BackpackMenuHolder menu) {
+        return menu.data().isShared() || menu.data().shareHostId() != null
+                || (menu.isPlacedContext() && menu.data().placedPublic());
     }
 
     public boolean prepareMenu(BackpackMenuHolder holder) {
@@ -201,6 +356,18 @@ public final class BackpackSessionManager {
         }
     }
 
+    public void closeRevokedPlacedEditors(BackpackMenuHolder source) {
+        for (var entry : Map.copyOf(moduleEditors).entrySet()) {
+            var editor = entry.getValue();
+            var origin = editor.source();
+            if (!origin.isPlacedContext() || !source.backpackId().equals(origin.backpackId()))
+                continue;
+            origin.data().placedPublic(source.data().placedPublic());
+            if (!mayUseModules(origin))
+                closeModuleEditor(entry.getKey());
+        }
+    }
+
     private Set<BackpackMenuHolder> activeStorageViews(UUID owner) {
         var views = storageViews.get(owner);
         if (views == null)
@@ -210,26 +377,6 @@ public final class BackpackSessionManager {
         if (views.isEmpty())
             storageViews.remove(owner);
         return views;
-    }
-
-    /** Ordinary storage viewers can coexist with a settings-only module edit. */
-    public boolean canChangeModuleSettings(BackpackMenuHolder holder) {
-        UUID owner = holder.data().getEffectiveBackpackId();
-        UUID actor = holder.viewer().getUniqueId();
-        for (var session : sessionStorageOwners.entrySet()) {
-            if (!owner.equals(session.getValue()))
-                continue;
-            UUID id = session.getKey();
-            for (UUID viewer : viewersByBackpack.getOrDefault(id, Set.of())) {
-                if (actor.equals(viewer) || !holdsSession(viewer, id))
-                    continue;
-                Player peer = Bukkit.getPlayer(viewer);
-                if (transitioning(id, viewer) || peer == null
-                        || !(peer.getOpenInventory().getTopInventory().getHolder() instanceof BackpackMenuHolder))
-                    return false;
-            }
-        }
-        return true;
     }
 
     public boolean beginExclusiveAction(BackpackMenuHolder holder) {
@@ -283,6 +430,8 @@ public final class BackpackSessionManager {
             return;
 
         Bukkit.getScheduler().runTaskLater(plugin, () -> {
+            moduleEditors.values().removeIf(editor -> editor.source().viewer().getUniqueId().equals(viewerId)
+                    && !editor.active());
             if (isViewerStillInSession(viewerId, backpackId))
                 return;
             releaseViewer(backpackId, viewerId);
@@ -292,6 +441,7 @@ public final class BackpackSessionManager {
     public void releaseAllFor(UUID viewerId) {
         if (viewerId == null)
             return;
+        moduleEditors.values().removeIf(editor -> editor.source().viewer().getUniqueId().equals(viewerId));
         for (UUID backpackId : Set.copyOf(viewersByBackpack.keySet()))
             releaseViewer(backpackId, viewerId);
     }
@@ -319,6 +469,7 @@ public final class BackpackSessionManager {
 
         // Periodic cleanup to prevent memory leak
         if (now - lastCleanupTick > CLEANUP_INTERVAL_TICKS) {
+            moduleEditors.values().removeIf(editor -> !editor.active());
             cleanupInactiveSessions(now);
             lastCleanupTick = now;
         }

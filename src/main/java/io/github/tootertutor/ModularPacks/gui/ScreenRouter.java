@@ -5,7 +5,6 @@ import java.util.Map;
 import java.util.UUID;
 import java.util.function.Consumer;
 
-import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
@@ -68,21 +67,20 @@ public final class ScreenRouter {
 		Map<ScreenType, Consumer<ScreenOpenRequest>> openers = new EnumMap<>(ScreenType.class);
 
 		openers.put(ScreenType.ANVIL,
-				request -> openNextTick(() -> anvilModule.open(plugin, request.player(), request.backpackId(),
-						request.backpackType(), request.moduleId())));
+				request -> anvilModule.open(plugin, request.player(), request.backpackId(),
+						request.backpackType(), request.moduleId()));
 		openers.put(ScreenType.CRAFTING,
-				request -> openNextTick(() -> craftingModule.open(plugin, request.player(), request.backpackId(),
-						request.backpackType(), request.moduleId())));
+				request -> craftingModule.open(plugin, request.player(), request.backpackId(),
+						request.backpackType(), request.moduleId()));
 		openers.put(ScreenType.SMITHING,
-				request -> openNextTick(() -> smithingModule.open(plugin, request.player(), request.backpackId(),
-						request.backpackType(), request.moduleId())));
+				request -> smithingModule.open(plugin, request.player(), request.backpackId(),
+						request.backpackType(), request.moduleId()));
 		openers.put(ScreenType.STONECUTTER,
-				request -> openNextTick(() -> stonecutterModule.open(plugin, request.player(), request.backpackId(),
-						request.backpackType(), request.moduleId())));
+				request -> stonecutterModule.open(plugin, request.player(), request.backpackId(),
+						request.backpackType(), request.moduleId()));
 
-		Consumer<ScreenOpenRequest> furnaceLikeOpener = request -> openNextTick(
-				() -> furnaceModule.open(plugin, request.player(), request.backpackId(), request.backpackType(),
-						request.moduleId(), request.screenType()));
+		Consumer<ScreenOpenRequest> furnaceLikeOpener = request -> furnaceModule.open(plugin, request.player(),
+				request.backpackId(), request.backpackType(), request.moduleId(), request.screenType());
 		openers.put(ScreenType.SMELTING, furnaceLikeOpener);
 		openers.put(ScreenType.BLASTING, furnaceLikeOpener);
 		openers.put(ScreenType.SMOKING, furnaceLikeOpener);
@@ -108,17 +106,6 @@ public final class ScreenRouter {
 
 	public AnvilModule getAnvilModule() {
 		return anvilModule;
-	}
-
-	private void openNextTick(Runnable task) {
-		Bukkit.getScheduler().runTask(plugin, () -> {
-			try {
-				task.run();
-			} catch (Exception ex) {
-				plugin.getLogger().severe("Module open failed: " + ex.getMessage());
-				ex.printStackTrace();
-			}
-		});
 	}
 
 	/**

@@ -1,6 +1,7 @@
 package io.github.tootertutor.ModularPacks.modules.furnace;
 
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -237,7 +238,8 @@ public final class FurnaceModule extends AbstractModule {
         fs.xpStored = reconcileXpStoredOnClose(old, output);
 
         data.moduleStates().put(session.moduleId(), FurnaceStateCodec.encode(fs));
-        plugin.repo().saveBackpack(data);
+        plugin.repo().saveChangedModules(data, Set.of(session.moduleId()));
+        plugin.sessions().moduleSaved(data, session.moduleId());
         plugin.sessions().refreshLinkedBackpacksThrottled(session.backpackId(), data);
 
         // Notify session manager

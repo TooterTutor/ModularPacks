@@ -38,7 +38,8 @@ public final class BackpackSettingsMenu {
 
     private static final int SLOT_RESOURCE_PACKS = 2;
     private static final int SLOT_EQUIP = 6;
-    private static final int SLOT_PLACED_ACCESS = 4;
+    private static final int SLOT_PLACED_ACCESS = 24;
+    private static final int SLOT_MODULE_ACCESS = 20;
     private static final int SLOT_SHARING = 11;
     private static final int SLOT_COLORS = 13;
     private static final int SLOT_NAME = 15;
@@ -103,6 +104,8 @@ public final class BackpackSettingsMenu {
         }
 
         renderPlacedAccess(player, inv, data);
+        if (data.shareHostId() == null)
+            renderModuleAccess(player, inv, data);
 
         // Row 2: Dynamic sharing mode button (left)
         int slotSharing = SLOT_SHARING;
@@ -210,6 +213,24 @@ public final class BackpackSettingsMenu {
             data.placedPublic(publicAccess);
             plugin.sessions().placedAccessChanged(holder, publicAccess);
             renderPlacedAccess(player, player.getOpenInventory().getTopInventory(), data);
+            plugin.getServer().getScheduler().runTask(plugin,
+                    () -> plugin.sessions().closeRevokedPlacedEditors(holder));
+            return;
+        }
+
+        if (slot == SLOT_MODULE_ACCESS) {
+            if (data.shareHostId() != null || !click.isLeftClick() || click.isShiftClick())
+                return;
+            var menu = player.getOpenInventory().getTopInventory();
+            plugin.getServer().getScheduler().runTask(plugin, () -> {
+                if (!player.isOnline() || player.getOpenInventory().getTopInventory() != menu
+                        || !holder.canConfigure(player, plugin.placedBackpacks()))
+                    return;
+                UUID owner = data.moduleAccessOwner() == null ? player.getUniqueId() : null;
+                plugin.repo().saveModuleAccess(holder.backpackId(), owner);
+                plugin.sessions().moduleAccessChanged(holder, owner);
+                renderModuleAccess(player, menu, data);
+            });
             return;
         }
 
@@ -304,6 +325,16 @@ public final class BackpackSettingsMenu {
                         : "gui.settings.placedOwnerOnly"),
                 data.placedPublic() ? Material.IRON_DOOR : Material.IRON_TRAPDOOR,
                 List.of(plugin.lang().text(player, "gui.settings.placedAccessDescription"),
+                        plugin.lang().text(player, "gui.settings.placedAccessToggle"))));
+    }
+
+    private void renderModuleAccess(Player player, Inventory inv, BackpackData data) {
+        inv.setItem(SLOT_MODULE_ACCESS, createButton(
+                plugin.lang().text(player, data.moduleAccessOwner() == null
+                        ? "gui.settings.modulesAnyone"
+                        : "gui.settings.modulesOwnerOnly"),
+                Material.ANVIL,
+                List.of(plugin.lang().text(player, "gui.settings.moduleAccessDescription"),
                         plugin.lang().text(player, "gui.settings.placedAccessToggle"))));
     }
 
@@ -456,8 +487,8 @@ public final class BackpackSettingsMenu {
                         name = name.substring(0, 32);
                     }
 
+                    plugin.repo().saveBackpackName(holder.data().getEffectiveBackpackId(), name);
                     holder.data().backpackName(name);
-                    plugin.repo().saveBackpack(holder.data());
                     plugin.sessions().refreshLinkedBackpacksThrottled(holder.backpackId(), holder.data());
 
                     if (name.isEmpty()) {

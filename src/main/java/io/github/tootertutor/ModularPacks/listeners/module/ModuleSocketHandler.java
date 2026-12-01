@@ -1,6 +1,7 @@
 package io.github.tootertutor.ModularPacks.listeners.module;
 
 import java.util.List;
+import java.util.Set;
 import java.util.UUID;
 
 import org.bukkit.Bukkit;
@@ -60,10 +61,13 @@ public final class ModuleSocketHandler {
             BackpackMenuHolder holder,
             int invSlot) {
         e.setCancelled(true);
-        if (!holder.canConfigure(player, plugin.placedBackpacks())) {
-            player.sendMessage(Text.c(plugin.lang().text(player, "gui.settings.ownerOnly")));
+        if (!plugin.sessions().mayUseModules(holder)) {
+            player.sendMessage(Text.c(plugin.lang().text(player, "gui.feedback.moduleAccessDenied")));
             return;
         }
+        int socket = holder.upgradeSlots().indexOf(invSlot);
+        if (socket < 0)
+            return;
         ItemStack clicked = e.getCurrentItem();
         ItemStack cursor = e.getCursor();
         ClickType click = e.getClick();
@@ -73,30 +77,26 @@ public final class ModuleSocketHandler {
             return;
         }
 
-        if (!plugin.sessions().beginExclusiveAction(holder)) {
-            player.sendMessage(Text.c(plugin.lang().get(player, "gui.sharing.storageBusy",
-                    "&cClose the other linked backpack views before changing settings or upgrades.")));
-            return;
-        }
-
         // Cursor has an item
         if (ItemStacks.isNotAir(cursor)) {
             // INSTALL: cursor has module, socket empty
             if (isModuleItem(cursor) && isEmptySocket(clicked)) {
-                installModuleFromCursor(player, holder, invSlot, cursor);
-                renderer.render(holder);
+                if (!mayChangeSockets(player, holder))
+                    return;
+                reloadModules(holder);
+                if (holder.data().installedModules().get(socket) == null)
+                    installModuleFromCursor(player, holder, invSlot, cursor);
                 return;
             }
 
             // TANK: bucket interactions on the installed tank module
             if (isTankModule(clicked)) {
-                renderer.saveVisibleStorageToData(holder);
+                reloadModules(holder);
+                if (!isCurrentSocket(holder, socket, clicked))
+                    return;
                 ItemStack updated = handleTankCursorClick(player, holder, clicked, cursor);
                 if (updated != null) {
-                    e.setCurrentItem(updated);
-                    updateModuleSnapshot(holder, updated);
-                    saveManager.scheduleSave(player, holder);
-                    renderer.render(holder);
+                    saveTankEdit(player, holder, updated);
                 }
                 return;
             }
@@ -112,9 +112,20 @@ public final class ModuleSocketHandler {
 
         // REMOVE (Shift+Right)
         if (click == ClickType.SHIFT_RIGHT) {
-            renderer.saveVisibleStorageToData(holder);
-            removeModuleToPlayer(player, holder, invSlot);
-            renderer.render(holder);
+            if (!mayChangeSockets(player, holder))
+                return;
+            UUID expected = readModuleId(clicked);
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                if (!player.isOnline() || player.getOpenInventory().getTopInventory().getHolder() != holder
+                        || !plugin.sessions().mayUseModules(holder) || !mayChangeSockets(player, holder)
+                        || ItemStacks.isNotAir(player.getItemOnCursor())
+                        || expected == null || !expected.equals(holder.data().installedModules().get(socket)))
+                    return;
+                plugin.sessions().closeModuleEditor(holder, expected);
+                reloadModules(holder);
+                if (expected.equals(holder.data().installedModules().get(socket)))
+                    removeModuleToPlayer(player, holder, invSlot);
+            });
             return;
         }
 
@@ -127,13 +138,12 @@ public final class ModuleSocketHandler {
                     return;
             }
 
-            renderer.saveVisibleStorageToData(holder);
+            reloadModules(holder);
+            if (!isCurrentSocket(holder, socket, clicked))
+                return;
             ItemStack updated = handleTankEmptyCursorClick(player, holder, clicked, click);
             if (updated != null) {
-                e.setCurrentItem(updated);
-                updateModuleSnapshot(holder, updated);
-                saveManager.scheduleSave(player, holder);
-                renderer.render(holder);
+                saveTankEdit(player, holder, updated);
             }
             return;
         }
@@ -146,8 +156,10 @@ public final class ModuleSocketHandler {
             if (def == null || !def.secondaryAction() || moduleId == null)
                 return;
 
-            saveManager.flushSaveNow(player, holder, true);
-            plugin.quiver().openSelection(player, holder.backpackId(), holder.type().id(), moduleId);
+            plugin.sessions().openModuleEditor(holder, moduleId, () -> {
+                saveManager.flushSaveNow(player, holder, true);
+                plugin.quiver().openSelection(player, holder.backpackId(), holder.type().id(), moduleId);
+            });
             return;
         }
 
@@ -190,6 +202,33 @@ public final class ModuleSocketHandler {
         }
     }
 
+    private boolean mayChangeSockets(Player player, BackpackMenuHolder holder) {
+        if (holder.canConfigure(player, plugin.placedBackpacks()))
+            return true;
+        player.sendMessage(Text.c(plugin.lang().text(player, "gui.settings.ownerOnly")));
+        return false;
+    }
+
+    private void reloadModules(BackpackMenuHolder holder) {
+        saveManager.flushPendingFullSave(holder.viewer(), holder);
+        holder.data().replaceModulesFrom(plugin.repo().loadModuleTickData(holder.backpackId(), holder.type().id()));
+    }
+
+    private boolean isCurrentSocket(BackpackMenuHolder holder, int socket, ItemStack item) {
+        UUID module = readModuleId(item);
+        return module != null && module.equals(holder.data().installedModules().get(socket));
+    }
+
+    private void saveTankEdit(Player player, BackpackMenuHolder holder, ItemStack updated) {
+        UUID module = readModuleId(updated);
+        if (module == null || !holder.data().installedModules().containsValue(module))
+            return;
+        updateModuleSnapshot(holder, updated);
+        plugin.repo().saveChangedModules(holder.data(), Set.of(module));
+        plugin.sessions().moduleSaved(holder.data(), module);
+        refreshBackpackItemsFor(player, holder);
+    }
+
     /** Handles settings-only gestures without taking the shared storage lock. */
     private boolean handleModuleSetting(Player player, BackpackMenuHolder holder, int invSlot, ItemStack clicked,
             ClickType click) {
@@ -209,8 +248,8 @@ public final class ModuleSocketHandler {
         if (moduleId == null || !moduleId.equals(readModuleId(clicked)))
             return true;
 
-        if (!plugin.sessions().canChangeModuleSettings(holder)) {
-            player.sendMessage(Text.c(plugin.lang().text(player, "gui.feedback.moduleSettingsBusy")));
+        if (plugin.sessions().moduleInUse(holder, moduleId)) {
+            player.sendMessage(Text.c(plugin.lang().text(player, "gui.feedback.moduleInUse")));
             return true;
         }
 
@@ -372,8 +411,7 @@ public final class ModuleSocketHandler {
             return;
         }
 
-        saveManager.flushSaveNow(player, holder);
-        screens.open(player, holder.backpackId(), holder.type().id(), moduleId, screen);
+        openScreen(player, holder, moduleId, screen);
     }
 
     private void openPumpSettingsScreen(Player player, BackpackMenuHolder holder, ItemStack moduleItem) {
@@ -400,18 +438,17 @@ public final class ModuleSocketHandler {
             return;
         }
 
-        saveManager.flushSaveNow(player, holder);
+        plugin.sessions().openModuleEditor(holder, moduleId, () -> {
+            saveManager.flushSaveNow(player, holder);
 
-        String title = moduleType.equalsIgnoreCase("ExpPump") ? plugin.lang().text(player, "gui.screens.expPump")
-                : plugin.lang().text(player, "gui.screens.pump");
-        PumpSettingsHolder settingsHolder = new PumpSettingsHolder(
-                holder.backpackId(),
-                holder.type().id(),
-                moduleId,
-                moduleType);
-        var inv = plugin.getServer().createInventory(settingsHolder, InventoryType.HOPPER,
-                Text.c("&8" + title));
-        player.openInventory(inv);
+            String title = moduleType.equalsIgnoreCase("ExpPump") ? plugin.lang().text(player, "gui.screens.expPump")
+                    : plugin.lang().text(player, "gui.screens.pump");
+            PumpSettingsHolder settingsHolder = new PumpSettingsHolder(
+                    holder.backpackId(), holder.type().id(), moduleId, moduleType);
+            var inv = plugin.getServer().createInventory(settingsHolder, InventoryType.HOPPER,
+                    Text.c("&8" + title));
+            player.openInventory(inv);
+        });
     }
 
     private boolean cycleJukeboxMode(ItemStack moduleItem) {
@@ -762,6 +799,7 @@ public final class ModuleSocketHandler {
 
     private void installModuleFromCursor(Player player, BackpackMenuHolder holder, int invSlot, ItemStack cursor) {
         Keys keys = plugin.keys();
+        cursor = cursor.clone();
 
         ItemMeta meta = cursor.getItemMeta();
         if (meta == null)
@@ -780,17 +818,13 @@ public final class ModuleSocketHandler {
             return;
         }
 
-        String idStr = meta.getPersistentDataContainer().get(keys.MODULE_ID, PersistentDataType.STRING);
-        if (idStr == null)
+        UUID moduleId = readModuleId(cursor);
+        if (moduleId == null || holder.data().installedModules().containsValue(moduleId))
             return;
-
-        UUID moduleId = UUID.fromString(idStr);
 
         int socketIndex = holder.upgradeSlots().indexOf(invSlot);
         if (socketIndex < 0)
             return;
-
-        renderer.saveVisibleStorageToData(holder);
 
         holder.data().installedModules().put(socketIndex, moduleId);
 
@@ -810,33 +844,33 @@ public final class ModuleSocketHandler {
             applyModuleLore(cursor);
         }
 
-        returnModuleBundleContents(player, cursor);
-
-        holder.data().installedSnapshots().put(moduleId, ItemStackCodec.toBytes(new ItemStack[] { cursor.clone() }));
-
+        List<ItemStack> bundleContents = takeModuleBundleContents(cursor);
+        holder.data().installedSnapshots().put(moduleId, ItemStackCodec.toBytes(new ItemStack[] { cursor }));
+        commitSocketEdit(holder);
         player.setItemOnCursor(null);
-
-        saveManager.scheduleSave(player, holder);
+        bundleContents.forEach(item -> giveOrDrop(player, item));
+        plugin.sessions().socketsChanged(holder, socketIndex);
         refreshBackpackItemsFor(player, holder);
         playSocketSuccess(player);
     }
 
-    private void returnModuleBundleContents(Player player, ItemStack item) {
-        if (player == null || item == null || !item.hasItemMeta())
-            return;
-        ItemMeta meta = item.getItemMeta();
-        if (!(meta instanceof BundleMeta bundleMeta))
-            return;
-        if (!isModuleItem(item))
-            return;
-
+    private List<ItemStack> takeModuleBundleContents(ItemStack item) {
+        if (!(item.getItemMeta() instanceof BundleMeta bundleMeta))
+            return List.of();
         List<ItemStack> contents = List.copyOf(bundleMeta.getItems());
         if (!contents.isEmpty()) {
-            for (ItemStack stack : contents) {
-                giveOrDrop(player, stack);
-            }
             bundleMeta.setItems(List.of());
             item.setItemMeta(bundleMeta);
+        }
+        return contents;
+    }
+
+    private void commitSocketEdit(BackpackMenuHolder holder) {
+        try {
+            plugin.repo().saveModules(holder.data());
+        } catch (RuntimeException failure) {
+            reloadModules(holder);
+            throw failure;
         }
     }
 
@@ -881,10 +915,10 @@ public final class ModuleSocketHandler {
         holder.data().installedSnapshots().remove(moduleId);
         holder.data().moduleStates().remove(moduleId);
 
+        commitSocketEdit(holder);
         if (item != null)
             giveOrDrop(player, item);
-
-        saveManager.scheduleSave(player, holder);
+        plugin.sessions().socketsChanged(holder, socketIndex);
         refreshBackpackItemsFor(player, holder);
     }
 
@@ -994,16 +1028,24 @@ public final class ModuleSocketHandler {
             // directly
             var module = plugin.moduleFactory().getRegistry().getModule(moduleType);
             if (module.isPresent()) {
-                saveManager.flushSaveNow(player, holder);
-                module.get().open(plugin, player, holder.backpackId(), holder.type().id(), moduleId);
+                plugin.sessions().openModuleEditor(holder, moduleId, () -> {
+                    saveManager.flushSaveNow(player, holder);
+                    module.get().open(plugin, player, holder.backpackId(), holder.type().id(), moduleId);
+                });
             } else {
                 player.sendMessage(Text.c(plugin.lang().text(player, "gui.feedback.noModuleUi")));
             }
             return;
         }
 
-        saveManager.flushSaveNow(player, holder);
-        screens.open(player, holder.backpackId(), holder.type().id(), moduleId, screenType);
+        openScreen(player, holder, moduleId, screenType);
+    }
+
+    private void openScreen(Player player, BackpackMenuHolder holder, UUID moduleId, ScreenType screen) {
+        plugin.sessions().openModuleEditor(holder, moduleId, () -> {
+            saveManager.flushSaveNow(player, holder);
+            screens.open(player, holder.backpackId(), holder.type().id(), moduleId, screen);
+        });
     }
 
     private String getModuleType(ItemStack item) {

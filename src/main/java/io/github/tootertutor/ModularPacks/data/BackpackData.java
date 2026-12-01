@@ -61,6 +61,17 @@ public final class BackpackData {
         placedPublic = allowed;
     }
 
+    // Effective host's optional restriction on direct module interactions.
+    private UUID moduleAccessOwner;
+
+    public UUID moduleAccessOwner() {
+        return moduleAccessOwner;
+    }
+
+    public void moduleAccessOwner(UUID owner) {
+        moduleAccessOwner = owner;
+    }
+
     // Settings fields
     private String backpackName = ""; // Empty string means use default type name
 
@@ -127,6 +138,17 @@ public final class BackpackData {
     public void cacheEncodedContents(byte[] encoded) {
         contents.encoded = encoded;
         contents.needsEncoding = false;
+    }
+
+    public void replaceModulesFrom(BackpackData current) {
+        if (current == this)
+            return;
+        installedModules.clear();
+        installedModules.putAll(current.installedModules);
+        installedSnapshots.clear();
+        installedSnapshots.putAll(current.installedSnapshots);
+        moduleStates.clear();
+        moduleStates.putAll(current.moduleStates);
     }
 
     public Map<Integer, UUID> installedModules() {

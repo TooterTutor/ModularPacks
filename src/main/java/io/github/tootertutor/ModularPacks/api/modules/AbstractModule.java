@@ -1,6 +1,7 @@
 package io.github.tootertutor.ModularPacks.api.modules;
 
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ConcurrentHashMap;
 
@@ -162,7 +163,8 @@ public abstract class AbstractModule implements IModule {
             byte[] stateBytes) {
         BackpackData data = plugin.repo().loadOrCreate(backpackId, backpackType);
         data.moduleStates().put(moduleId, stateBytes);
-        plugin.repo().saveBackpack(data);
+        plugin.repo().saveChangedModules(data, Set.of(moduleId));
+        plugin.sessions().moduleSaved(data, moduleId);
         plugin.sessions().refreshLinkedBackpacksThrottled(backpackId, data);
     }
 

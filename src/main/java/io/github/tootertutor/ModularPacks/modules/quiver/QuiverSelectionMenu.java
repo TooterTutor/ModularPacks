@@ -47,18 +47,16 @@ public final class QuiverSelectionMenu implements Listener {
     }
 
     public void open(Player player, UUID backpackId, String backpackType, UUID moduleId) {
-        Bukkit.getScheduler().runTask(plugin, () -> {
-            BackpackData data = plugin.repo().loadOrCreate(backpackId, backpackType);
-            if (!data.installedModules().containsValue(moduleId)) {
-                return;
-            }
-            QuiverSelectionMenuHolder holder = new QuiverSelectionMenuHolder(backpackId, backpackType, moduleId);
-            Inventory inventory = Bukkit.createInventory(holder, InventoryType.HOPPER,
-                    Text.c(plugin.lang().text(player, "gui.quiver.title")));
-            holder.inventory(inventory);
-            render(player, holder);
-            player.openInventory(inventory);
-        });
+        BackpackData data = plugin.repo().loadOrCreate(backpackId, backpackType);
+        if (!data.installedModules().containsValue(moduleId)) {
+            return;
+        }
+        QuiverSelectionMenuHolder holder = new QuiverSelectionMenuHolder(backpackId, backpackType, moduleId);
+        Inventory inventory = Bukkit.createInventory(holder, InventoryType.HOPPER,
+                Text.c(plugin.lang().text(player, "gui.quiver.title")));
+        holder.inventory(inventory);
+        render(player, holder);
+        player.openInventory(inventory);
     }
 
     @EventHandler

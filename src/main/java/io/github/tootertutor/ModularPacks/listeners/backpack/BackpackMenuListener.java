@@ -1,5 +1,6 @@
 package io.github.tootertutor.ModularPacks.listeners.backpack;
 
+import java.util.Base64;
 import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -325,12 +326,13 @@ public final class BackpackMenuListener implements Listener {
                 if (shiftRightClick) {
                     if (!beginExclusiveAction(player, holder))
                         return;
-                    boolean locked = holder.toggleSortLocked();
+                    boolean locked = !holder.sortLocked();
+                    plugin.repo().saveSortLock(holder.data().getEffectiveBackpackId(), locked);
+                    holder.sortLocked(locked);
                     holder.data().sortLocked(locked);
                     player.sendMessage(Text.c(locked ? plugin.lang().text(player, "gui.feedback.locked")
                             : plugin.lang().text(player, "gui.feedback.unlocked")));
                     renderer.render(holder);
-                    saveManager.scheduleSave(player, holder);
                     return;
                 }
 
@@ -555,7 +557,8 @@ public final class BackpackMenuListener implements Listener {
                 }
 
                 data.moduleStates().put(msh.moduleId(), FurnaceStateCodec.encode(fs));
-                plugin.repo().saveBackpack(data);
+                plugin.repo().saveChangedModules(data, Set.of(msh.moduleId()));
+                plugin.sessions().moduleSaved(data, msh.moduleId());
                 plugin.sessions().refreshLinkedBackpacksThrottled(msh.backpackId(), data);
                 plugin.sessions().onRelatedInventoryClose(player, msh.backpackId());
                 return;
@@ -602,7 +605,7 @@ public final class BackpackMenuListener implements Listener {
                         if (snapArr.length > 0 && snapArr[0] != null) {
                             ItemMeta meta = snapArr[0].getItemMeta();
                             if (meta != null) {
-                                String b64 = java.util.Base64.getEncoder().encodeToString(merged);
+                                String b64 = Base64.getEncoder().encodeToString(merged);
                                 meta.getPersistentDataContainer().set(plugin.keys().MODULE_STATE_B64,
                                         PersistentDataType.STRING, b64);
                                 snapArr[0].setItemMeta(meta);
@@ -616,7 +619,8 @@ public final class BackpackMenuListener implements Listener {
             }
 
             data.moduleStates().put(msh.moduleId(), ItemStackCodec.toBytes(items));
-            plugin.repo().saveBackpack(data);
+            plugin.repo().saveChangedModules(data, Set.of(msh.moduleId()));
+            plugin.sessions().moduleSaved(data, msh.moduleId());
             plugin.sessions().refreshLinkedBackpacksThrottled(msh.backpackId(), data);
             plugin.sessions().onRelatedInventoryClose(player, msh.backpackId());
             return;

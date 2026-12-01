@@ -1,5 +1,6 @@
 package io.github.tootertutor.ModularPacks.listeners.module;
 
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.ThreadLocalRandom;
 
@@ -132,7 +133,8 @@ public final class FurnaceModuleListener implements Listener {
                     state.xpStored = remaining;
 
                     data.moduleStates().put(expectedModuleId, FurnaceStateCodec.encode(state));
-                    plugin.repo().saveBackpack(data);
+                    plugin.repo().saveChangedModules(data, Set.of(expectedModuleId));
+                    plugin.sessions().moduleSaved(data, expectedModuleId);
                 });
             }
         }

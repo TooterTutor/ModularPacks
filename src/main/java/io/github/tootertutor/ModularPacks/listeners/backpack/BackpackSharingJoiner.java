@@ -49,6 +49,7 @@ public class BackpackSharingJoiner {
         plugin.repo().saveShareMetadataOnly(data);
         BackpackData restored = plugin.repo().loadOrCreate(holder.backpackId(), holder.type().id());
         plugin.backpackStorage().copyEncodedContents(restored, data);
+        data.moduleAccessOwner(restored.moduleAccessOwner());
         data.sortLocked(restored.sortLocked());
         holder.sortLocked(restored.sortLocked());
         data.installedModules().clear();
@@ -152,6 +153,7 @@ public class BackpackSharingJoiner {
 
                     holder.data().setShared(true);
                     holder.data().shareHostId(hostId);
+                    holder.data().moduleAccessOwner(hostData.moduleAccessOwner());
                     holder.data().sharePassword(password);
                     player.sendMessage(
                             Text.c(plugin.lang().text(player, "gui.sharing.passwordSet", "password", password)));
