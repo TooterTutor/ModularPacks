@@ -21,6 +21,15 @@ public final class BackpackMenuHolder implements InventoryHolder {
     private final Location placedLocation;
 
     private int page = 0;
+    private boolean accessRevoked;
+
+    public boolean accessRevoked() {
+        return accessRevoked;
+    }
+
+    public void revokeAccess() {
+        accessRevoked = true;
+    }
 
     // computed at open
     private final int logicalSlots; // rows*9

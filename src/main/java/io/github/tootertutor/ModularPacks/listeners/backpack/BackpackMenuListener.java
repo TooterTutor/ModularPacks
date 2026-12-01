@@ -138,6 +138,10 @@ public final class BackpackMenuListener implements Listener {
 
         if (!(topHolder instanceof BackpackMenuHolder holder))
             return;
+        if (holder.accessRevoked()) {
+            e.setCancelled(true);
+            return;
+        }
 
         Inventory top = e.getView().getTopInventory();
         int topSize = top.getSize();
@@ -356,20 +360,16 @@ public final class BackpackMenuListener implements Listener {
             int modeSlot = SlotLayout.modeButtonSlot(topSize, holder.upgradeSlots(), holder.paginated(), sortSlot);
             if (modeSlot >= 0 && rawSlot == modeSlot) {
                 e.setCancelled(true);
-                if (!beginExclusiveAction(player, holder))
+                if (!holder.canConfigure(player, plugin.placedBackpacks())) {
+                    player.sendMessage(Text.c(plugin.lang().text(player, "gui.settings.ownerOnly")));
                     return;
-                ItemStack cursor = player.getItemOnCursor();
-                if (ItemStacks.isNotAir(cursor)) {
-                    var leftover = player.getInventory().addItem(cursor);
-                    player.setItemOnCursor(null);
-                    if (!leftover.isEmpty()) {
-                        leftover.values().forEach(it -> player.getWorld().dropItemNaturally(player.getLocation(), it));
-                    }
                 }
-
-                // Open settings menu
-                saveManager.flushSaveNow(player, holder, true);
-                settingsMenu.openSettingsMenu(player, holder);
+                Bukkit.getScheduler().runTask(plugin, () -> {
+                    if (holder.accessRevoked() || !player.isOnline()
+                            || player.getOpenInventory().getTopInventory().getHolder() != holder)
+                        return;
+                    settingsMenu.openSettingsMenu(player, holder);
+                });
                 return;
             }
 
@@ -412,6 +412,10 @@ public final class BackpackMenuListener implements Listener {
 
         if (!(topHolder instanceof BackpackMenuHolder holder))
             return;
+        if (holder.accessRevoked()) {
+            e.setCancelled(true);
+            return;
+        }
 
         int now = Bukkit.getCurrentTick();
 
@@ -498,10 +502,9 @@ public final class BackpackMenuListener implements Listener {
         // Eject disallowed items on open
         Bukkit.getScheduler().runTask(plugin, () -> {
             Inventory top = player.getOpenInventory().getTopInventory();
-            if (!(top.getHolder() instanceof BackpackMenuHolder openHolder))
+            if (top.getHolder() != holder || holder.accessRevoked())
                 return;
-            if (!openHolder.backpackId().equals(holder.backpackId()))
-                return;
+            BackpackMenuHolder openHolder = holder;
 
             EjectResult moved = ejectProhibitedFromData(player, openHolder);
             if (moved.backpacks > 0 || moved.blocked > 0) {
@@ -626,7 +629,10 @@ public final class BackpackMenuListener implements Listener {
                 return;
             }
 
-            EjectResult moved = ejectProhibitedFromData(player, holder);
+            // Revoked views may flush committed moves, but must not take more items.
+            EjectResult moved = holder.accessRevoked()
+                    ? new EjectResult(0, 0)
+                    : ejectProhibitedFromData(player, holder);
             if (moved.backpacks > 0) {
                 player.sendMessage(
                         Text.c(plugin.lang().text(player, "gui.feedback.ejectedBackpacks", "count", moved.backpacks)));
@@ -683,7 +689,8 @@ public final class BackpackMenuListener implements Listener {
 
         // Reopen next tick (resize GUI mode)
         Bukkit.getScheduler().runTask(plugin, () -> {
-            if (player.isOnline() && player.getOpenInventory().getTopInventory().getHolder() == holder) {
+            if (!holder.accessRevoked() && player.isOnline()
+                    && player.getOpenInventory().getTopInventory().getHolder() == holder) {
                 UUID playerId = player.getUniqueId();
                 resizingViews.put(playerId, holder);
                 try {

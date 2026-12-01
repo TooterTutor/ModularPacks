@@ -102,12 +102,7 @@ public final class BackpackSettingsMenu {
                                     : plugin.lang().text(player, "gui.settings.equipLore"))));
         }
 
-        inv.setItem(SLOT_PLACED_ACCESS, createButton(
-                plugin.lang().text(player, data.placedPublic()
-                        ? "gui.settings.placedPublic" : "gui.settings.placedOwnerOnly"),
-                data.placedPublic() ? Material.IRON_DOOR : Material.IRON_TRAPDOOR,
-                List.of(plugin.lang().text(player, "gui.settings.placedAccessDescription"),
-                        plugin.lang().text(player, "gui.settings.placedAccessToggle"))));
+        renderPlacedAccess(player, inv, data);
 
         // Row 2: Dynamic sharing mode button (left)
         int slotSharing = SLOT_SHARING;
@@ -135,7 +130,8 @@ public final class BackpackSettingsMenu {
                 lore.add(plugin.lang().text(player, "gui.settings.leave"));
                 lore.add(plugin.lang().text(player, "gui.settings.changeHost"));
                 inv.setItem(slotSharing,
-                        createButton(plugin.lang().text(player, "gui.settings.linkJoined"), Material.ENDER_PEARL, lore));
+                        createButton(plugin.lang().text(player, "gui.settings.linkJoined"), Material.ENDER_PEARL,
+                                lore));
             }
         } else {
             // Not linked
@@ -212,7 +208,28 @@ public final class BackpackSettingsMenu {
             boolean publicAccess = !data.placedPublic();
             plugin.repo().savePlacedAccess(holder.backpackId(), publicAccess);
             data.placedPublic(publicAccess);
-            openSettingsMenu(player, holder);
+            plugin.sessions().placedAccessChanged(holder, publicAccess);
+            renderPlacedAccess(player, player.getOpenInventory().getTopInventory(), data);
+            return;
+        }
+
+        if (slot == SLOT_BACK) {
+            var settings = player.getOpenInventory().getTopInventory().getHolder();
+            plugin.getServer().getScheduler().runTask(plugin, () -> {
+                if (player.isOnline() && player.getOpenInventory().getTopInventory().getHolder() == settings) {
+                    plugin.getBackpackMenuRenderer().openMenu(
+                            player, holder.backpackId(), holder.type().id(), holder.page(), holder.placedLocation());
+                }
+            });
+            return;
+        }
+
+        if (slot != SLOT_RESOURCE_PACKS && slot != SLOT_EQUIP && slot != SLOT_SHARING
+                && slot != SLOT_COLORS && slot != SLOT_NAME)
+            return;
+
+        if (!plugin.sessions().beginExclusiveAction(holder)) {
+            player.sendMessage(Text.c(plugin.lang().text(player, "gui.settings.otherViewers")));
             return;
         }
 
@@ -278,11 +295,16 @@ public final class BackpackSettingsMenu {
             return;
         }
 
-        // Back button
-        if (slot == SLOT_BACK) {
-            plugin.getBackpackMenuRenderer().openMenu(player, holder.backpackId(), holder.type().id(), holder.page(), holder.placedLocation());
-            return;
-        }
+    }
+
+    private void renderPlacedAccess(Player player, Inventory inv, BackpackData data) {
+        inv.setItem(SLOT_PLACED_ACCESS, createButton(
+                plugin.lang().text(player, data.placedPublic()
+                        ? "gui.settings.placedPublic"
+                        : "gui.settings.placedOwnerOnly"),
+                data.placedPublic() ? Material.IRON_DOOR : Material.IRON_TRAPDOOR,
+                List.of(plugin.lang().text(player, "gui.settings.placedAccessDescription"),
+                        plugin.lang().text(player, "gui.settings.placedAccessToggle"))));
     }
 
     private boolean canConfigure(Player player, BackpackMenuHolder holder) {

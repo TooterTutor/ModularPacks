@@ -172,6 +172,7 @@ errors:
 backpack:
   access:
     ownerOnly: "&cOnly the player who placed this backpack can access it."
+    revoked: "&eThe owner changed this backpack's access to Owner Only."
   placement:
     disabled: "&cPlaceable backpacks are disabled."
     no_permission: "&cYou don't have permission to place backpacks."
@@ -274,6 +275,7 @@ gui:
     placedOwnerOnly: "&ePlaced Access: Owner Only"
     placedAccessDescription: "&7Controls who can open this backpack when placed."
     placedAccessToggle: "&7Left-click to switch access."
+    otherViewers: "&cClose the other backpack views before changing this setting."
     ownerOnly: "&cOnly the player who placed this backpack can change its settings or upgrades."
     startHosting: "&8[&6ʟ-ᴄʟɪᴄᴋ&8]&7 Start hosting"
     join: "&8[&6ʀ-ᴄʟɪᴄᴋ&8]&7 Join shared backpack"

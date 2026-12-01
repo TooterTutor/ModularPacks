@@ -8,6 +8,7 @@ import java.util.UUID;
 
 import org.bukkit.Bukkit;
 import org.bukkit.entity.Player;
+import org.bukkit.event.inventory.InventoryCloseEvent;
 import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.meta.ItemMeta;
@@ -101,7 +102,8 @@ public final class BackpackSessionManager {
     }
 
     /**
-     * Admits parallel storage menus for linked or publicly accessible placed backpacks. Other related
+     * Admits parallel storage menus for linked or publicly accessible placed
+     * backpacks. Other related
      * screens remain exclusive, and admin overrides still close the group.
      */
     public boolean tryLock(Player viewer, UUID backpackId, boolean adminOverride) {
@@ -169,6 +171,33 @@ public final class BackpackSessionManager {
         return peers;
     }
 
+    /**
+     * Applies the placement policy to existing views without touching linked
+     * aliases.
+     * Paper closes the exact revoked view after the click event and settles its
+     * cursor.
+     */
+    public void placedAccessChanged(BackpackMenuHolder source, boolean publicAccess) {
+        for (BackpackMenuHolder view : storagePeers(source)) {
+            if (!view.isPlacedContext() || !source.backpackId().equals(view.backpackId()))
+                continue;
+
+            view.data().placedPublic(publicAccess);
+            Player guest = view.viewer();
+            var placed = plugin.placedBackpacks().getAt(view.placedLocation());
+            if (publicAccess || (placed != null && placed.isOwnedBy(guest.getUniqueId())) || view.accessRevoked())
+                continue;
+
+            view.revokeAccess();
+            Bukkit.getScheduler().runTask(plugin, () -> {
+                if (!guest.isOnline() || guest.getOpenInventory().getTopInventory().getHolder() != view)
+                    return;
+                guest.closeInventory(InventoryCloseEvent.Reason.PLUGIN);
+                guest.sendMessage(Text.c(plugin.lang().text(guest, "backpack.access.revoked")));
+            });
+        }
+    }
+
     private Set<BackpackMenuHolder> activeStorageViews(UUID owner) {
         var views = storageViews.get(owner);
         if (views == null)
@@ -183,9 +212,16 @@ public final class BackpackSessionManager {
     public boolean beginExclusiveAction(BackpackMenuHolder holder) {
         if (!storagePeers(holder).isEmpty())
             return false;
+        UUID viewerId = holder.viewer().getUniqueId();
+        for (UUID id : sharingGroup(holder.backpackId())) {
+            for (UUID other : viewersByBackpack.getOrDefault(id, Set.of())) {
+                if (!viewerId.equals(other) && holdsSession(other, id))
+                    return false;
+            }
+        }
         // Covers next-tick screen transitions and debounced socket edits.
-        exclusiveActions.put(holder.backpackId(), new ExclusiveAction(holder.viewer().getUniqueId(),
-                Bukkit.getCurrentTick() + EXCLUSIVE_TRANSITION_TICKS));
+        exclusiveActions.put(holder.backpackId(),
+                new ExclusiveAction(viewerId, Bukkit.getCurrentTick() + EXCLUSIVE_TRANSITION_TICKS));
         return true;
     }
 

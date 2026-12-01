@@ -149,7 +149,7 @@ final class BackpackVirtualStorageController {
                 return;
             }
 
-            if (openHolder != holder || openHolder.page() != page) {
+            if (openHolder != holder || openHolder.accessRevoked() || openHolder.page() != page) {
                 player.updateInventory();
                 return;
             }
