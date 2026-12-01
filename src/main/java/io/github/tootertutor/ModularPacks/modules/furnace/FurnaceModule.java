@@ -75,15 +75,6 @@ public final class FurnaceModule extends AbstractModule {
         if (plugin == null || player == null || !player.isOnline())
             return;
 
-        var builder = switch (screenType) {
-            case SMELTING -> MenuType.FURNACE.builder();
-            case BLASTING -> MenuType.BLAST_FURNACE.builder();
-            case SMOKING -> MenuType.SMOKER.builder();
-            default -> null;
-        };
-        if (builder == null)
-            return;
-
         Component title = switch (screenType) {
             case SMELTING -> Text.c(plugin.lang().text(player, "gui.screens.defaults.smelting"));
             case BLASTING -> Text.c(plugin.lang().text(player, "gui.screens.defaults.blasting"));
@@ -91,10 +82,7 @@ public final class FurnaceModule extends AbstractModule {
             default -> Text.c(plugin.lang().text(player, "gui.screens.defaults.furnace"));
         };
 
-        FurnaceView view = builder.title(title)
-                .location(player.getLocation())
-                .checkReachable(false)
-                .build(player);
+        FurnaceView view = createVirtualView(player, screenType, title);
         if (view == null)
             return;
 
@@ -130,6 +118,27 @@ public final class FurnaceModule extends AbstractModule {
         sessions.put(player.getUniqueId(), new ModuleSession(backpackId, backpackType, moduleId));
         sessionScreenTypes.put(player.getUniqueId(), screenType);
         player.updateInventory();
+    }
+
+    static FurnaceView createVirtualView(Player player, ScreenType screenType, Component title) {
+        var builder = switch (screenType) {
+            case SMELTING -> MenuType.FURNACE.builder();
+            case BLASTING -> MenuType.BLAST_FURNACE.builder();
+            case SMOKING -> MenuType.SMOKER.builder();
+            default -> null;
+        };
+        if (builder == null)
+            return null;
+
+        // Paper resolves the fake block entity's owner from its world position.
+        // Keep it outside build height so it can't resolve to a chest or bind to
+        // a real furnace at the player's feet. Retain the player's world.
+        var location = player.getLocation();
+        location.setY(player.getWorld().getMaxHeight() + 1);
+        return builder.title(title)
+                .location(location)
+                .checkReachable(false)
+                .build(player);
     }
 
     @Override
