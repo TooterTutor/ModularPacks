@@ -6,10 +6,11 @@ import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
+import java.util.NavigableMap;
 import java.util.Set;
+import java.util.TreeMap;
 import java.util.UUID;
-import java.util.concurrent.ConcurrentHashMap;
-import java.util.concurrent.ConcurrentMap;
 import java.util.function.Function;
 
 import org.bukkit.Bukkit;
@@ -84,8 +85,20 @@ public final class ModuleEngineService {
 
     private final LinkedHashMap<AutocraftingKey, Integer> autocraftingCooldownTicks = new LinkedHashMap<>(16, 0.75f,
             true);
-    private final ConcurrentMap<UUID, Integer> pumpCooldownTicks = new ConcurrentHashMap<>();
-    private final ConcurrentMap<UUID, Integer> expPumpCooldownTicks = new ConcurrentHashMap<>();
+    private final SharedPumpSchedule pumpSchedule = new SharedPumpSchedule();
+
+    private record PumpCarrier(Player player, UUID backpackId, String backpackType) {
+    }
+
+    private static final class PumpPass {
+        private final Map<SharedPumpSchedule.Key, NavigableMap<UUID, PumpCarrier>> candidates = new LinkedHashMap<>();
+
+        void add(SharedPumpSchedule.Key key, PumpCarrier carrier) {
+            candidates.computeIfAbsent(key, ignored -> new TreeMap<>())
+                    .putIfAbsent(carrier.player().getUniqueId(), carrier);
+        }
+    }
+
     private BukkitTask task;
 
     public ModuleEngineService(ModularPacksPlugin plugin, ScreenRouter screenRouter) {
@@ -112,6 +125,7 @@ public final class ModuleEngineService {
         task = null;
         decodedSnapshots.clear();
         autocraftingCooldownTicks.clear();
+        pumpSchedule.clear();
     }
 
     private void tickOpenScreens() {
@@ -166,12 +180,14 @@ public final class ModuleEngineService {
             // Later: add other engines here (stonecutter, smithing, etc.)
         }
 
-        tickCarriedBackpacks(openModuleIds, openBackpackIds, pass);
+        var pumps = new PumpPass();
+        tickCarriedBackpacks(openModuleIds, openBackpackIds, pass, pumps);
         tickPlacedBackpacks(openModuleIds, openBackpackIds, pass);
+        tickPumps(pumps);
     }
 
     private void tickCarriedBackpacks(Set<UUID> openModuleIds, Set<UUID> openBackpackIds,
-            ModuleTickPass pass) {
+            ModuleTickPass pass, PumpPass pumps) {
         Keys keys = plugin.keys();
 
         for (Player player : Bukkit.getOnlinePlayers()) {
@@ -195,7 +211,7 @@ public final class ModuleEngineService {
                 if (backpackType == null || backpackType.isBlank())
                     continue;
 
-                tickBackpack(player, null, backpackId, backpackType, openModuleIds, openBackpackIds, pass);
+                tickBackpack(player, null, backpackId, backpackType, openModuleIds, openBackpackIds, pass, pumps);
             }
         }
 
@@ -220,7 +236,7 @@ public final class ModuleEngineService {
             }
 
             tickBackpack(null, location, placed.backpackId(), placed.backpackType(), openModuleIds, openBackpackIds,
-                    pass);
+                    pass, null);
         }
     }
 
@@ -250,7 +266,8 @@ public final class ModuleEngineService {
             String backpackType,
             Set<UUID> openModuleIds,
             Set<UUID> openBackpackIds,
-            ModuleTickPass pass) {
+            ModuleTickPass pass,
+            PumpPass pumps) {
 
         var typeDef = plugin.cfg().findType(backpackType);
         if (typeDef == null)
@@ -285,8 +302,6 @@ public final class ModuleEngineService {
                 || (!openBackpackIds.contains(backpackId) && !openBackpackIds.contains(storageId));
 
         Set<UUID> changedModuleIds = new HashSet<>();
-        boolean contentsLoaded = false;
-        boolean pumpChanged = false;
         boolean contentsChanged = false;
 
         // Passive modules that mutate backpack contents (skip while that backpack GUI
@@ -303,7 +318,6 @@ public final class ModuleEngineService {
             BackpackStorage logical = null;
             if (feedingId != null || magnetId != null || restockId != null || tickAutocrafting) {
                 plugin.repo().loadModuleTickContents(data);
-                contentsLoaded = true;
                 logical = plugin.backpackStorage().load(data, typeDef.rows() * 9);
             }
 
@@ -340,16 +354,8 @@ public final class ModuleEngineService {
                 contentsChanged |= restockEngine.applyRestock(player, logical, threshold, whitelist);
             }
 
-            if (player != null) {
-                UUID pumpId = findInstalledModuleId(data, snapshots, "Pump");
-                if (pumpId != null) {
-                    pumpChanged |= applyFluidPump(player, data, snapshots, pumpId, changedModuleIds);
-                }
-
-                UUID expPumpId = findInstalledModuleId(data, snapshots, "ExpPump");
-                if (expPumpId != null) {
-                    pumpChanged |= applyExpPump(player, data, snapshots, expPumpId, changedModuleIds);
-                }
+            if (player != null && pumps != null) {
+                collectPumps(pumps, player, backpackId, backpackType, data, snapshots);
             }
 
             if (tickAutocrafting) {
@@ -378,17 +384,86 @@ public final class ModuleEngineService {
             plugin.repo().saveChangedModules(data, changedModuleIds);
         }
 
-        // Furnace progress lives in module state and does not affect backpack item lore
-        // or models.
-        if (contentsChanged || pumpChanged) {
-            if (!contentsLoaded) {
-                plugin.repo().loadModuleTickContents(data);
-            }
+        // Furnace progress does not affect backpack item lore or models.
+        if (contentsChanged) {
             if (player != null) {
                 refreshBackpackItemsFor(player, backpackId, typeDef, data);
             }
             plugin.sessions().refreshLinkedBackpacksThrottled(backpackId, data);
         }
+    }
+
+    private void collectPumps(PumpPass pass, Player player, UUID backpackId, String backpackType, BackpackData data,
+            Function<UUID, ItemStack> snapshots) {
+        UUID fluid = findInstalledModuleId(data, snapshots, SharedPumpSchedule.Kind.FLUID.upgradeId());
+        UUID experience = findInstalledModuleId(data, snapshots, SharedPumpSchedule.Kind.EXPERIENCE.upgradeId());
+        if (fluid == null && experience == null)
+            return;
+
+        UUID storageId = data.getEffectiveBackpackId();
+        PumpCarrier carrier = new PumpCarrier(player, backpackId, backpackType);
+        if (fluid != null) {
+            pass.add(new SharedPumpSchedule.Key(storageId, fluid, SharedPumpSchedule.Kind.FLUID), carrier);
+        }
+        if (experience != null) {
+            pass.add(new SharedPumpSchedule.Key(storageId, experience, SharedPumpSchedule.Kind.EXPERIENCE), carrier);
+        }
+    }
+
+    private void tickPumps(PumpPass pass) {
+        int now = Bukkit.getCurrentTick();
+        pumpSchedule.prune(now);
+        for (var group : pass.candidates.entrySet()) {
+            var key = group.getKey();
+            int interval = Math.max(10, plugin.cfg()
+                    .getInt("Upgrades." + key.kind().upgradeId() + ".IntervalTicks", 40));
+            pumpSchedule.run(key, group.getValue(), now, ENGINE_DT_TICKS, interval,
+                    carrier -> transferPump(key, carrier));
+        }
+    }
+
+    private boolean transferPump(SharedPumpSchedule.Key key, PumpCarrier carrier) {
+        Player player = carrier.player();
+        if (!player.isOnline() || !stillCarrying(player, carrier.backpackId()))
+            return false;
+
+        // Earlier module work may have written to the same tank or another module.
+        // Read the latest committed data, not the candidate's old tick snapshot.
+        var repo = plugin.repo();
+        BackpackData data = repo.loadModuleTickData(carrier.backpackId(), carrier.backpackType());
+        if (!key.storageId().equals(data.getEffectiveBackpackId()))
+            return false;
+        Function<UUID, ItemStack> snapshots = id -> resolveModuleSnapshotItem(data, id);
+        if (!key.moduleId().equals(findInstalledModuleId(data, snapshots, key.kind().upgradeId())))
+            return false;
+
+        Set<UUID> changedIds = new HashSet<>();
+        boolean transferred = switch (key.kind()) {
+            case FLUID -> applyFluidPump(player, data, snapshots, key.moduleId(), changedIds);
+            case EXPERIENCE -> applyExpPump(player, data, snapshots, key.moduleId(), changedIds);
+        };
+        if (!transferred)
+            return false;
+
+        repo.saveChangedModules(data, changedIds);
+        repo.loadModuleTickContents(data);
+        var type = plugin.cfg().findType(carrier.backpackType());
+        if (type != null) {
+            refreshBackpackItemsFor(player, carrier.backpackId(), type, data);
+        }
+        plugin.sessions().refreshLinkedBackpacksThrottled(carrier.backpackId(), data);
+        return true;
+    }
+
+    private boolean stillCarrying(Player player, UUID backpackId) {
+        ItemStack[] carried = plugin.modelManager().backSlot().carriedItems(player);
+        if (carried == null)
+            return false;
+        for (ItemStack item : carried) {
+            if (backpackId.equals(readBackpackId(plugin.keys(), item)))
+                return true;
+        }
+        return false;
     }
 
     public void tickBackpackFromBridge(
@@ -406,8 +481,10 @@ public final class ModuleEngineService {
                 return;
         }
 
+        var pumps = new PumpPass();
         tickBackpack(player, placement, backpackId, backpackType, openModuleIds, openBackpackIds,
-                new ModuleTickPass());
+                new ModuleTickPass(), pumps);
+        tickPumps(pumps);
     }
 
     private boolean applyAutocrafting(BackpackData data, UUID moduleId, BackpackStorage logical) {
@@ -461,14 +538,6 @@ public final class ModuleEngineService {
         if (player == null || data == null || pumpModuleId == null)
             return false;
 
-        int interval = Math.max(10, plugin.cfg().getInt("Upgrades.Pump.IntervalTicks", 40));
-        int cooldown = pumpCooldownTicks.getOrDefault(pumpModuleId, 0);
-        cooldown = Math.max(0, cooldown - ENGINE_DT_TICKS);
-        if (cooldown > 0) {
-            pumpCooldownTicks.put(pumpModuleId, cooldown);
-            return false;
-        }
-
         UUID tankModuleId = findFluidTankModuleId(data, snapshots);
         if (tankModuleId == null)
             return false;
@@ -504,7 +573,6 @@ public final class ModuleEngineService {
         updateTankSnapshot(data, tankModuleId, state);
         changedModuleIds.add(tankModuleId);
 
-        pumpCooldownTicks.put(pumpModuleId, interval);
         return true;
     }
 
@@ -512,14 +580,6 @@ public final class ModuleEngineService {
             Function<UUID, ItemStack> snapshots, UUID expPumpModuleId, Set<UUID> changedModuleIds) {
         if (player == null || data == null || expPumpModuleId == null)
             return false;
-
-        int interval = Math.max(10, plugin.cfg().getInt("Upgrades.ExpPump.IntervalTicks", 40));
-        int cooldown = expPumpCooldownTicks.getOrDefault(expPumpModuleId, 0);
-        cooldown = Math.max(0, cooldown - ENGINE_DT_TICKS);
-        if (cooldown > 0) {
-            expPumpCooldownTicks.put(expPumpModuleId, cooldown);
-            return false;
-        }
 
         UUID tankModuleId = findExperienceTankModuleId(data, snapshots);
         if (tankModuleId == null)
@@ -577,7 +637,6 @@ public final class ModuleEngineService {
         updateTankSnapshot(data, tankModuleId, state);
         changedModuleIds.add(tankModuleId);
 
-        expPumpCooldownTicks.put(expPumpModuleId, interval);
         return true;
     }
 
