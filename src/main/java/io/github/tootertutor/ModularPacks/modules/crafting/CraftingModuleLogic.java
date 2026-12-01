@@ -42,11 +42,27 @@ public final class CraftingModuleLogic {
     }
 
     public static void updateResult(RecipeManager recipes, Player player, Inventory inv) {
+        updateResultInWorld(recipes, player == null ? null : player.getWorld(), inv, false);
+    }
+
+    public static void updateAutocraftingResult(RecipeManager recipes, Inventory inv) {
+        updateResultInWorld(recipes, automationWorld(), inv, true);
+    }
+
+    private static void updateResultInWorld(RecipeManager recipes, World world, Inventory inv, boolean automated) {
         if (inv == null || inv.getSize() < MATRIX_FIRST_SLOT + MATRIX_SIZE)
             return;
         ItemStack[] matrix = readMatrix(inv);
-        CraftMatch match = findMatch(recipes, player, matrix);
-        inv.setItem(RESULT_SLOT, match == null ? null : match.result.clone());
+        CraftMatch match = findMatchInWorld(recipes, world, matrix);
+        inv.setItem(RESULT_SLOT,
+                match == null || (automated && isManualOnly(recipes, match)) ? null : match.result.clone());
+    }
+
+    // Automation belongs to the shared storage, not to whichever carrier or
+    // placement caused this tick. Recipe lookup needs a world, not a chunk.
+    private static World automationWorld() {
+        var worlds = Bukkit.getWorlds();
+        return worlds.isEmpty() ? null : worlds.getFirst();
     }
 
     public static ItemStack previewCraftResult(RecipeManager recipes, Player player, Inventory inv) {
@@ -68,12 +84,25 @@ public final class CraftingModuleLogic {
 
     public static ItemStack craftOnce(RecipeManager recipes, Player player, Inventory inv,
             Predicate<ItemStack> canAcceptOutput) {
+        return craftOnceInWorld(recipes, player, player == null ? null : player.getWorld(), inv, canAcceptOutput,
+                false);
+    }
+
+    public static ItemStack craftOnceAutomated(RecipeManager recipes, Inventory inv,
+            Predicate<ItemStack> canAcceptOutput) {
+        return craftOnceInWorld(recipes, null, automationWorld(), inv, canAcceptOutput, true);
+    }
+
+    private static ItemStack craftOnceInWorld(RecipeManager recipes, Player player, World world, Inventory inv,
+            Predicate<ItemStack> canAcceptOutput, boolean automated) {
         if (inv == null || inv.getSize() < MATRIX_FIRST_SLOT + MATRIX_SIZE)
             return null;
 
         ItemStack[] matrix = readMatrix(inv);
-        CraftMatch match = findMatch(recipes, player, matrix);
-        if (match == null)
+        CraftMatch match = findMatchInWorld(recipes, world, matrix);
+        // Do not materialize a dynamic backpack first. Its result may create
+        // or modify a SQLite identity before we know whether storage can accept it.
+        if (match == null || (automated && isManualOnly(recipes, match)))
             return null;
 
         ItemStack out = craftResult(recipes, player, match, matrix);
@@ -85,8 +114,13 @@ public final class CraftingModuleLogic {
         }
 
         applyConsumption(inv, matrix, match.consumePerSlot);
-        updateResult(recipes, player, inv);
+        if (!automated)
+            updateResultInWorld(recipes, world, inv, false);
         return out;
+    }
+
+    private static boolean isManualOnly(RecipeManager recipes, CraftMatch match) {
+        return recipes != null && recipes.isDynamicBackpackRecipe(match.recipe);
     }
 
     public static boolean handleResultClick(RecipeManager recipes, InventoryClickEvent e, Player player) {
@@ -252,13 +286,17 @@ public final class CraftingModuleLogic {
     }
 
     private static CraftMatch findMatch(RecipeManager recipes, Player player, ItemStack[] matrix) {
+        return findMatchInWorld(recipes, player == null ? null : player.getWorld(), matrix);
+    }
+
+    private static CraftMatch findMatchInWorld(RecipeManager recipes, World world, ItemStack[] matrix) {
         if (matrix == null || matrix.length != MATRIX_SIZE)
             return null;
 
         // Prefer the server's recipe matcher when available (Paper/Spigot API differs
         // across versions). This is more reliable than iterating Bukkit recipes
         // ourselves.
-        Recipe direct = tryGetCraftingRecipe(player, matrix);
+        Recipe direct = tryGetCraftingRecipe(world, matrix);
         if (direct != null) {
             if (recipes != null && recipes.isDynamicRecipe(direct)
                     && !recipes.validateDynamicIngredients(direct, matrix))
@@ -305,11 +343,8 @@ public final class CraftingModuleLogic {
     private static volatile java.lang.reflect.Method serverGetCraftingRecipe = null;
     private static volatile java.lang.reflect.Method bukkitGetCraftingRecipe = null;
 
-    private static Recipe tryGetCraftingRecipe(Player player, ItemStack[] matrix) {
-        if (player == null || matrix == null)
-            return null;
-        World world = player.getWorld();
-        if (world == null)
+    private static Recipe tryGetCraftingRecipe(World world, ItemStack[] matrix) {
+        if (world == null || matrix == null)
             return null;
 
         ensureCraftingMethodLookup();

@@ -24,6 +24,7 @@ import io.github.tootertutor.ModularPacks.ModularPacksPlugin;
 import io.github.tootertutor.ModularPacks.config.ScreenType;
 import io.github.tootertutor.ModularPacks.data.BackpackData;
 import io.github.tootertutor.ModularPacks.modules.BackpackInventoryUtil;
+import io.github.tootertutor.ModularPacks.modules.ModuleTickPass;
 import io.github.tootertutor.ModularPacks.recipes.RecipeIndex;
 import io.github.tootertutor.ModularPacks.util.ItemStacks;
 
@@ -43,10 +44,10 @@ public final class FurnaceEngine {
             ScreenType screenType,
             Inventory inv,
             int dtTicks,
-            FurnaceTickPass furnacePass) {
+            ModuleTickPass pass) {
         BackpackData data = plugin.repo().loadModuleTickData(backpackId, backpackType);
         if (!data.installedModules().containsValue(moduleId)
-                || !furnacePass.claim(data.getEffectiveBackpackId(), moduleId)) {
+                || !pass.claimFurnace(data.getEffectiveBackpackId(), moduleId)) {
             return;
         }
 
@@ -91,7 +92,7 @@ public final class FurnaceEngine {
     }
 
     public void tickInstalledFurnaces(BackpackData data, Set<UUID> openModuleIds, int dtTicks,
-            Function<UUID, ItemStack> snapshots, Set<UUID> changedModuleIds, FurnaceTickPass furnacePass) {
+            Function<UUID, ItemStack> snapshots, Set<UUID> changedModuleIds, ModuleTickPass pass) {
         UUID storageId = data.getEffectiveBackpackId();
         for (UUID moduleId : data.installedModules().values()) {
             if (moduleId == null)
@@ -103,7 +104,7 @@ public final class FurnaceEngine {
             if (st != ScreenType.SMELTING && st != ScreenType.BLASTING && st != ScreenType.SMOKING)
                 continue;
 
-            if (!furnacePass.claim(storageId, moduleId))
+            if (!pass.claimFurnace(storageId, moduleId))
                 continue;
 
             byte[] stateBytes = data.moduleStates().get(moduleId);

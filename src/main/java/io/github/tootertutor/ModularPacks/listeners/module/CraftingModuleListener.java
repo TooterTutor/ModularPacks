@@ -100,7 +100,7 @@ public final class CraftingModuleListener implements Listener {
         // auto-fill too).
         if (raw >= 0 && raw < top.getSize()) {
             Bukkit.getScheduler().runTask(plugin,
-                    () -> CraftingModuleLogic.updateResult(plugin.recipes(), player, top));
+                    () -> module.updateResult(plugin.recipes(), player, top));
         }
     }
 
@@ -140,7 +140,7 @@ public final class CraftingModuleListener implements Listener {
             }
 
             Bukkit.getScheduler().runTask(plugin, () -> {
-                CraftingModuleLogic.updateResult(plugin.recipes(), player, top);
+                module.updateResult(plugin.recipes(), player, top);
                 player.updateInventory();
             });
             return;
@@ -162,7 +162,7 @@ public final class CraftingModuleListener implements Listener {
         for (int raw : e.getRawSlots()) {
             if (raw >= 0 && raw < top.getSize()) {
                 Bukkit.getScheduler().runTask(plugin,
-                        () -> CraftingModuleLogic.updateResult(plugin.recipes(), player, top));
+                        () -> module.updateResult(plugin.recipes(), player, top));
                 return;
             }
         }
@@ -182,7 +182,7 @@ public final class CraftingModuleListener implements Listener {
             return;
 
         // Ensure result reflects dynamic recipes when recipe book fills the grid.
-        CraftingModuleLogic.updateResult(plugin.recipes(), player, top);
+        module.updateResult(plugin.recipes(), player, top);
     }
 
     @EventHandler
@@ -262,7 +262,7 @@ public final class CraftingModuleListener implements Listener {
         }
 
         Bukkit.getScheduler().runTask(plugin, () -> {
-            CraftingModuleLogic.updateResult(plugin.recipes(), player, top);
+            module.updateResult(plugin.recipes(), player, top);
             player.updateInventory();
         });
         return true;

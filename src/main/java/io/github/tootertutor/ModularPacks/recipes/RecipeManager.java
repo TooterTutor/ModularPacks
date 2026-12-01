@@ -96,6 +96,13 @@ public final class RecipeManager implements Listener {
         return dynamic.containsKey(key);
     }
 
+    /** Backpack recipes may persist an identity and belong in manual crafting. */
+    public boolean isDynamicBackpackRecipe(Recipe recipe) {
+        var key = recipeKey(recipe);
+        var entry = key == null ? null : dynamic.get(key);
+        return entry != null && entry.kind == DynamicKind.BACKPACK;
+    }
+
     public boolean validateDynamicIngredients(Recipe recipe, ItemStack[] matrix) {
         NamespacedKey key = recipeKey(recipe);
         DynamicRecipe dyn = key == null ? null : dynamic.get(key);

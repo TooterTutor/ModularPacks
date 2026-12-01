@@ -19,6 +19,7 @@ import org.bukkit.Material;
 import org.bukkit.World;
 import org.bukkit.enchantments.Enchantment;
 import org.bukkit.entity.Player;
+import org.bukkit.event.inventory.InventoryType;
 import org.bukkit.inventory.Inventory;
 import org.bukkit.inventory.ItemStack;
 import org.bukkit.inventory.PlayerInventory;
@@ -43,7 +44,6 @@ import io.github.tootertutor.ModularPacks.modules.crafting.CraftingModuleLogic;
 import io.github.tootertutor.ModularPacks.modules.feeding.FeedingEngine;
 import io.github.tootertutor.ModularPacks.modules.furnace.FurnaceEngine;
 import io.github.tootertutor.ModularPacks.modules.furnace.FurnaceModule;
-import io.github.tootertutor.ModularPacks.modules.furnace.FurnaceTickPass;
 import io.github.tootertutor.ModularPacks.modules.jukebox.JukeboxEngine;
 import io.github.tootertutor.ModularPacks.modules.magnet.MagnetVoidEngine;
 import io.github.tootertutor.ModularPacks.modules.restock.RestockEngine;
@@ -64,6 +64,7 @@ public final class ModuleEngineService {
     private static final int MAX_EXP_PUMP_TARGET_LEVEL = 100;
 
     private static final int MAX_CACHED_MODULE_SNAPSHOTS = 512;
+    private static final int MAX_AUTOCRAFT_COOLDOWNS = 1024;
 
     private record DecodedSnapshot(byte[] payload, ItemStack item) {
     }
@@ -77,7 +78,12 @@ public final class ModuleEngineService {
     private final FurnaceEngine furnaceEngine;
     private final RestockEngine restockEngine;
     private final ScreenRouter screenRouter;
-    private final ConcurrentMap<UUID, Integer> autocraftingCooldownTicks = new ConcurrentHashMap<>();
+
+    private record AutocraftingKey(UUID storageId, UUID moduleId) {
+    }
+
+    private final LinkedHashMap<AutocraftingKey, Integer> autocraftingCooldownTicks = new LinkedHashMap<>(16, 0.75f,
+            true);
     private final ConcurrentMap<UUID, Integer> pumpCooldownTicks = new ConcurrentHashMap<>();
     private final ConcurrentMap<UUID, Integer> expPumpCooldownTicks = new ConcurrentHashMap<>();
     private BukkitTask task;
@@ -105,10 +111,11 @@ public final class ModuleEngineService {
             task.cancel();
         task = null;
         decodedSnapshots.clear();
+        autocraftingCooldownTicks.clear();
     }
 
     private void tickOpenScreens() {
-        FurnaceTickPass furnacePass = new FurnaceTickPass();
+        ModuleTickPass pass = new ModuleTickPass();
         Set<UUID> openModuleIds = new HashSet<>();
         Set<UUID> openBackpackIds = new HashSet<>();
 
@@ -120,6 +127,14 @@ public final class ModuleEngineService {
                     openBackpackIds.add(bmh.data().shareHostId());
                 }
             }
+            var craftingModule = screenRouter.getCraftingModule();
+            if (craftingModule != null && top.getType() == InventoryType.WORKBENCH
+                    && craftingModule.isAutocraftingSession(player)) {
+                UUID moduleId = craftingModule.getSessionModuleId(player);
+                if (moduleId != null)
+                    openModuleIds.add(moduleId);
+            }
+
             // Check FurnaceModule instance from ScreenRouter
             FurnaceModule furnaceModule = screenRouter.getFurnaceModule();
             if (furnaceModule != null && furnaceModule.hasSession(player)) {
@@ -131,7 +146,7 @@ public final class ModuleEngineService {
                     openModuleIds.add(moduleId);
                     if (st == ScreenType.SMELTING || st == ScreenType.BLASTING || st == ScreenType.SMOKING) {
                         furnaceEngine.tickFurnaceScreen(player, backpackId, backpackType,
-                                moduleId, st, top, ENGINE_DT_TICKS, furnacePass);
+                                moduleId, st, top, ENGINE_DT_TICKS, pass);
                     }
                 }
                 continue;
@@ -145,18 +160,18 @@ public final class ModuleEngineService {
             ScreenType st = msh.screenType();
             if (st == ScreenType.SMELTING || st == ScreenType.BLASTING || st == ScreenType.SMOKING) {
                 furnaceEngine.tickFurnaceScreen(player, msh.backpackId(), msh.backpackType(), msh.moduleId(), st, top,
-                        ENGINE_DT_TICKS, furnacePass);
+                        ENGINE_DT_TICKS, pass);
             }
 
             // Later: add other engines here (stonecutter, smithing, etc.)
         }
 
-        tickCarriedBackpacks(openModuleIds, openBackpackIds, furnacePass);
-        tickPlacedBackpacks(openModuleIds, openBackpackIds, furnacePass);
+        tickCarriedBackpacks(openModuleIds, openBackpackIds, pass);
+        tickPlacedBackpacks(openModuleIds, openBackpackIds, pass);
     }
 
     private void tickCarriedBackpacks(Set<UUID> openModuleIds, Set<UUID> openBackpackIds,
-            FurnaceTickPass furnacePass) {
+            ModuleTickPass pass) {
         Keys keys = plugin.keys();
 
         for (Player player : Bukkit.getOnlinePlayers()) {
@@ -180,7 +195,7 @@ public final class ModuleEngineService {
                 if (backpackType == null || backpackType.isBlank())
                     continue;
 
-                tickBackpack(player, null, backpackId, backpackType, openModuleIds, openBackpackIds, furnacePass);
+                tickBackpack(player, null, backpackId, backpackType, openModuleIds, openBackpackIds, pass);
             }
         }
 
@@ -189,7 +204,7 @@ public final class ModuleEngineService {
     }
 
     private void tickPlacedBackpacks(Set<UUID> openModuleIds, Set<UUID> openBackpackIds,
-            FurnaceTickPass furnacePass) {
+            ModuleTickPass pass) {
         // Keep block/render tracking in sync with world physics (water flow, support
         // loss, etc.) and clean up/drop items when placements break outside player
         // interactions.
@@ -205,7 +220,7 @@ public final class ModuleEngineService {
             }
 
             tickBackpack(null, location, placed.backpackId(), placed.backpackType(), openModuleIds, openBackpackIds,
-                    furnacePass);
+                    pass);
         }
     }
 
@@ -235,7 +250,7 @@ public final class ModuleEngineService {
             String backpackType,
             Set<UUID> openModuleIds,
             Set<UUID> openBackpackIds,
-            FurnaceTickPass furnacePass) {
+            ModuleTickPass pass) {
 
         var typeDef = plugin.cfg().findType(backpackType);
         if (typeDef == null)
@@ -282,7 +297,8 @@ public final class ModuleEngineService {
             UUID restockId = player == null ? null : findInstalledModuleId(data, snapshots, "Restock");
             UUID autocraftingId = findInstalledModuleId(data, snapshots, "Autocrafting");
             boolean tickAutocrafting = autocraftingId != null
-                    && (openModuleIds == null || !openModuleIds.contains(autocraftingId));
+                    && (openModuleIds == null || !openModuleIds.contains(autocraftingId))
+                    && pass.claimAutocrafting(storageId);
 
             BackpackStorage logical = null;
             if (feedingId != null || magnetId != null || restockId != null || tickAutocrafting) {
@@ -337,7 +353,7 @@ public final class ModuleEngineService {
             }
 
             if (tickAutocrafting) {
-                contentsChanged |= applyAutocrafting(player, data, autocraftingId, logical);
+                contentsChanged |= applyAutocrafting(data, autocraftingId, logical);
             }
 
             if (contentsChanged) {
@@ -347,7 +363,7 @@ public final class ModuleEngineService {
 
         // Ticking module states (furnace-like) is safe even if backpack GUI is open.
         furnaceEngine.tickInstalledFurnaces(data, openModuleIds, ENGINE_DT_TICKS, snapshots, changedModuleIds,
-                furnacePass);
+                pass);
 
         // Jukebox only works when player is present (carried backpacks)
         if (player != null) {
@@ -391,10 +407,10 @@ public final class ModuleEngineService {
         }
 
         tickBackpack(player, placement, backpackId, backpackType, openModuleIds, openBackpackIds,
-                new FurnaceTickPass());
+                new ModuleTickPass());
     }
 
-    private boolean applyAutocrafting(Player player, BackpackData data, UUID moduleId, BackpackStorage logical) {
+    private boolean applyAutocrafting(BackpackData data, UUID moduleId, BackpackStorage logical) {
         if (data == null || moduleId == null || logical == null)
             return false;
 
@@ -403,26 +419,30 @@ public final class ModuleEngineService {
 
         int intervalTicks = Math.max(10, plugin.cfg().getInt("Upgrades.Autocrafting.CraftingIntervalTicks", 120));
         int persistedCooldown = Math.max(0, state.cooldownTicks());
-        int cooldown = autocraftingCooldownTicks.compute(moduleId,
-                (id, existing) -> existing != null ? existing : persistedCooldown);
-        cooldown = Math.max(0, cooldown - ENGINE_DT_TICKS);
+        var key = new AutocraftingKey(data.getEffectiveBackpackId(), moduleId);
+        int cooldown = Math.max(0,
+                autocraftingCooldownTicks.getOrDefault(key, persistedCooldown) - ENGINE_DT_TICKS);
 
         boolean changed = state.inventoryItems() != null && state.inventoryItems().length != 10;
         ItemStack[] moduleInv = ensureCraftingInventorySize(state.inventoryItems());
 
         if (cooldown <= 0) {
             int desired = AutocraftingStateCodec.clampDesiredAmount(state.desiredAmount());
-            int craftedItems = craftAutocraftingBatch(player, data, moduleInv, logical, desired);
+            int craftedItems = craftAutocraftingBatch(data, moduleInv, logical, desired);
             if (craftedItems > 0) {
                 changed = true;
                 cooldown = intervalTicks;
             }
         }
 
-        if (cooldown > 0) {
-            autocraftingCooldownTicks.put(moduleId, cooldown);
+        if (cooldown > 0 || persistedCooldown > 0) {
+            // A finished timer must not be reset from the last saved batch just
+            // because ingredients or space were unavailable on this pass.
+            autocraftingCooldownTicks.put(key, cooldown);
+            if (autocraftingCooldownTicks.size() > MAX_AUTOCRAFT_COOLDOWNS)
+                autocraftingCooldownTicks.pollFirstEntry();
         } else {
-            autocraftingCooldownTicks.remove(moduleId);
+            autocraftingCooldownTicks.remove(key);
         }
 
         if (changed) {
@@ -945,7 +965,7 @@ public final class ModuleEngineService {
         return normalized;
     }
 
-    private int craftAutocraftingBatch(Player player, BackpackData data, ItemStack[] moduleInv, BackpackStorage logical,
+    private int craftAutocraftingBatch(BackpackData data, ItemStack[] moduleInv, BackpackStorage logical,
             int desiredAmount) {
         if (moduleInv == null || moduleInv.length < 10 || logical == null || desiredAmount <= 0) {
             return 0;
@@ -956,58 +976,31 @@ public final class ModuleEngineService {
             return 0;
         }
 
-        if (!canSatisfyTemplateOnce(template, logical)) {
-            return 0;
-        }
-
         Inventory virtual = Bukkit.createInventory(null, 18);
 
         int completedOperations = 0;
-        for (int operations = 0; operations < 64 && completedOperations < desiredAmount; operations++) {
+        for (int operations = 0; operations < 64 && operations < desiredAmount; operations++) {
             virtual.clear();
+            // A failed recipe or a full backpack must not consume ingredients,
+            // remainders, or a partial output from the shared inventory.
+            BackpackStorage attempt = logical.copy();
+            if (!hydrateAutocraftingMatrixFromLogical(template, attempt, virtual))
+                break;
 
-            if (!hydrateAutocraftingMatrixFromLogical(data, template, logical, virtual)) {
+            ItemStack crafted = CraftingModuleLogic.craftOnceAutomated(plugin.recipes(), virtual,
+                    candidate -> canInsertIntoLogical(data, attempt, candidate));
+            if (ItemStacks.isAir(crafted) || !storeMatrixRemaindersInLogical(data, virtual, attempt)
+                    || ItemStacks.isNotAir(insertIntoLogical(data, attempt, crafted))) {
                 break;
             }
 
-            ItemStack crafted = CraftingModuleLogic.craftOnce(plugin.recipes(), player, virtual,
-                    candidate -> canInsertIntoLogical(data, logical, candidate));
-            boolean leftoversStored = storeMatrixRemaindersInLogical(data, virtual, logical);
-            if (ItemStacks.isAir(crafted)) {
-                break;
+            for (int slot = 0; slot < logical.size(); slot++) {
+                logical.set(slot, attempt.get(slot));
             }
-            if (!leftoversStored) {
-                break;
-            }
-
-            ItemStack remainder = insertIntoLogical(data, logical, crafted);
-            if (ItemStacks.isNotAir(remainder)) {
-                break;
-            }
-
             completedOperations++;
         }
 
         return completedOperations;
-    }
-
-    private boolean canSatisfyTemplateOnce(ItemStack[] template, BackpackStorage logical) {
-        if (template == null || logical == null) {
-            return false;
-        }
-
-        BackpackStorage remaining = logical.copy();
-
-        for (ItemStack marker : template) {
-            if (ItemStacks.isAir(marker)) {
-                continue;
-            }
-            if (plugin.backpackStorage().extractMatching(remaining, marker, 1) != 1) {
-                return false;
-            }
-        }
-
-        return true;
     }
 
     private ItemStack[] buildAutocraftingTemplate(ItemStack[] moduleInv) {
@@ -1032,7 +1025,7 @@ public final class ModuleEngineService {
         return hasAny ? template : null;
     }
 
-    private boolean hydrateAutocraftingMatrixFromLogical(BackpackData data, ItemStack[] template,
+    private boolean hydrateAutocraftingMatrixFromLogical(ItemStack[] template,
             BackpackStorage logical,
             Inventory working) {
         if (template == null || logical == null || working == null) {
@@ -1047,10 +1040,8 @@ public final class ModuleEngineService {
             }
 
             ItemStack one = takeOneMatchingFromLogical(logical, marker);
-            if (ItemStacks.isAir(one)) {
-                storeMatrixRemaindersInLogical(data, working, logical);
+            if (ItemStacks.isAir(one))
                 return false;
-            }
             working.setItem(i + 1, one);
         }
 
@@ -1093,6 +1084,9 @@ public final class ModuleEngineService {
         if (ItemStacks.isAir(stack) || logical == null) {
             return true;
         }
+        var meta = stack.getItemMeta();
+        if (meta != null && meta.getPersistentDataContainer().has(plugin.keys().BACKPACK_ID, PersistentDataType.STRING))
+            return false;
         return plugin.backpackStorage().canAccept(data, logical, stack, stack.getAmount());
     }
 

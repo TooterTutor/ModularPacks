@@ -91,8 +91,8 @@ public final class CraftingModule extends AbstractModule {
             top.setItem(RESULT_SLOT, null);
         }
 
-        // Compute the derived output based on the current matrix
-        CraftingModuleLogic.updateResult(plugin.recipes(), player, top);
+        // Automation and its preview must use the same recipe context.
+        updateResult(plugin.recipes(), player, top);
 
         player.openInventory(view);
 
@@ -119,7 +119,11 @@ public final class CraftingModule extends AbstractModule {
      * @param inv     The inventory
      */
     public void updateResult(RecipeManager recipes, Player player, Inventory inv) {
-        CraftingModuleLogic.updateResult(recipes, player, inv);
+        if (isAutocraftingSession(player)) {
+            CraftingModuleLogic.updateAutocraftingResult(recipes, inv);
+        } else {
+            CraftingModuleLogic.updateResult(recipes, player, inv);
+        }
     }
 
     @Override
